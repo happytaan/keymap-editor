@@ -18,12 +18,12 @@ Seeed XIAO BLE（nRF52840）などの **ZMK** キーボードにも、ZMK Studio
 
 | 機能 | 内容 |
 |---|---|
-| 自動認識 | USB に挿すだけで接続（デスクトップ版は許可操作も不要、ブラウザ版は初回のみ許可）。<br>**Vial** のキーボードは配列データをキーボード自身から読み込むので、初めて挿す機種でもすぐ表示。VIA のキーボードは VID/PID で機種を判別し、保存済みの配列を表示 |
+| 自動認識 | USB に挿すだけで接続（デスクトップ版は許可操作も不要、ブラウザ版は初回のみ許可）。<br>**Vial** と **ZMK** のキーボードは配列データをキーボード自身から読み込むので、初めて挿す機種でもすぐ表示。VIA のキーボードは VID/PID で機種を判別し、保存済みの配列を表示 |
 | 配列表示 | VIA 形式の配列定義（KLE 形式）を描画。分割・回転した親指キー、レイアウトオプションにも対応 |
 | マウスで編集 | ① キーをクリック → ② パレットのキーをクリック（選択はそのキーのまま。設定で「次のキーへ移す」も選べます）<br>パレットからキーへドラッグ＆ドロップ／キー同士をドラッグで入れ替え<br>選択中のキーは色・光・「選択中」ラベルで強調表示 |
 | 長押し・タップ | 「長押し・タップ」タブで、**長押し**（なし／Ctrl・Shift などの修飾キー／Fn レイヤー）と**タップ**（すべての基本キー）を一覧ポップアップから選ぶだけで Mod-Tap（`LCTL_T(KC_A)`）・Layer-Tap（`LT(1, KC_SPC)`）を作成。検索もできます。修飾＋キー（`LCTL(KC_C)`）、One-Shot も同様 |
 | Fn キー | 「基本」タブと「レイヤー・Fn」タブから Fn キー（`MO(n)`）を選択可能。ほかに TG/TO/TT/OSL/DF |
-| 直接入力 | `LT(2, KC_ENT)` や `MT(MOD_LCTL | MOD_LSFT, KC_ESC)` のような QMK 表記で入力可能 |
+| 直接入力 | `LT(2, KC_ENT)` や `MT(MOD_LCTL \| MOD_LSFT, KC_ESC)` のような QMK 表記で入力可能 |
 | キーテスト | 押したキーが画面で光る（配線やマトリクスの確認用） |
 | 保存 | キーマップの JSON 書き出し／読み込み、QMK `keymap.c` 形式でコピー |
 | デモ | 実機なしで仮想キーボードを使って操作を試せる |
@@ -31,13 +31,13 @@ Seeed XIAO BLE（nRF52840）などの **ZMK** キーボードにも、ZMK Studio
 | 言語 | 日本語 / English（⚙ 設定から切り替え） |
 | 背景 | 標準・かわいい・歯車・メカの 4 種類と、好きな画像（16:9 / 1920×1080 推奨。自動で切り抜き）から選択。画面の配色も背景に合わせて変わります |
 
-変更はその場でキーボードの EEPROM に書き込まれ、抜き差ししても保持されます（書き込みボタンは不要）。
+変更はその場でキーボードに書き込まれ、抜き差ししても保持されます（書き込みボタンは不要）。
 
 ## デスクトップアプリ版（Electron）
 
 ### 使う
 
-**ダウンロード**：[Releases ページ](https://github.com/Kazuki616172/keymap-editor/releases/latest) から、使う OS のファイルを取ってください（期限なしで置いてあります）。
+**ダウンロード**：[Releases ページ](https://github.com/happytaan/keymap-editor/releases/latest) から、使う OS のファイルを取ってください（期限なしで置いてあります）。
 
 | OS | ファイル | 使い方 |
 |---|---|---|
@@ -129,7 +129,7 @@ qmk flash -kb crkbd/rev1 -km via
 
 1. `qmk new-keyboard` でキーボードを作成し、`keyboard.json` に `matrix_pins` や `layouts` を設定します。
 2. `usb.vid` / `usb.pid` を機種ごとに固有の値にします（このツールはこの値で機種を見分けます）。
-3. `keymaps/via/` を作り、次のファイルを置きます。
+3. `keymaps/default/` をコピーして `keymaps/via/` を作り（初期キーマップの `keymap.c` が必要です。ないと何も作られません）、次のファイルを置きます。
 
    `keymaps/via/rules.mk`
    ```make
@@ -248,16 +248,17 @@ XIAO RP2040 は QMK・Vial の **RP2040** として動きます。このツー�
 ```
 キーごとに 1 ピンずつ直接つなぐ場合は、`matrix_pins` を `"direct": [["GP26", "GP27", "GP28", "GP29"]]` のように書きます。
 
-分割キーボード（左右を TRRS ケーブル 1 本でつなぐ）の場合は、次を追加します（例は D6 = `GP0` を通信に使用）。
+分割キーボード（左右を TRRS ケーブル 1 本でつなぐ）の場合は、次を追加します（例は、上の例で使っていない D10 = `GP3` を通信に使用）。
+右手側のキーは、行番号の続き（上の例なら `[3, 0]`〜`[5, 3]`）として `layout` に書き足します。
 ```json
-    "split": { "enabled": true, "serial": { "driver": "vendor", "pin": "GP0" } }
+    "split": { "enabled": true, "serial": { "driver": "vendor", "pin": "GP3" } }
 ```
 
-キーマップは VIA なら `keymaps/via/rules.mk` に `VIA_ENABLE = yes`、Vial なら上の「Vial にする場合」と同じファイルを置きます（RP2040 では容量削減の設定は不要です）。
+キーマップは、VIA なら `keymaps/via/` に `keymap.c` と、`VIA_ENABLE = yes` と書いた `rules.mk` を置きます。Vial なら上の「Vial にする場合」と同じファイルを置きます（RP2040 では容量削減の設定は不要です）。
 
 **書き込み方**：XIAO の **B（BOOT）ボタンを押したまま USB を挿す**か、挿した状態で B を押しながら R（RESET）を押すと、`RPI-RP2` というドライブが現れます。
 `qmk flash -kb <キーボード名> -km via`（Vial は `make <キーボード名>:vial:flash`）を実行するか、できた `.uf2` ファイルをそのドライブにコピーすれば完了です。
-`config.h` に `#define RP2040_BOOTLOADER_DOUBLE_TAP_RESET` を書いておくと、次回から R ボタンの 2 回押しで書き込みモードに入れます。
+上の例の設定なら、2 回目からは R ボタンを素早く 2 回押すだけでも書き込みモードに入れます。
 
 ### Seeed XIAO BLE（nRF52840）の場合（ZMK）
 
@@ -266,27 +267,28 @@ XIAO BLE（XIAO nRF52840 / nRF52840 Sense）は、ワイヤレス対応の **ZMK
 
 | | 内容 |
 |---|---|
-| 接続 | 画面上部の **「ZMK ▾」** → 「USB で接続」（おすすめ）または「Bluetooth で接続」 |
+| 接続 | **USB**（おすすめ）：画面上部の **「ZMK ▾」** → 「USB で接続」。デスクトップ版は挿すだけで自動認識（ブラウザ版も 2 回目からは自動）<br>**Bluetooth**：「ZMK ▾」→「Bluetooth で接続」。実質 **Linux 用**です（下の「つながらないとき」参照） |
 | 配列 | キーボードから自動で読み込み（配列定義 JSON は不要）。物理配列が複数あれば画面右上で切り替え |
 | 保存 | 変更は少し待ってから自動でキーボードに保存（再起動しても残る） |
 | ロック | 接続時、キーマップに置いた `&studio_unlock` のキーを押して解除（しばらく操作しないと再ロック） |
+| 初期化 | メニューの「キーマップを初期状態に戻す」で、ファームウェアに書いたキーマップ（`.keymap`）に戻る（すぐに反映） |
 | ZMK だけの動作 | Bluetooth のプロファイル切り替え（BT 0〜4、BT Clr）、USB/BLE の出力切り替え、RGB などは「ZMK」タブ。独自のホールドタップなども「ZMK の動作」から引数を選んで割り当て |
-| 使えないもの | キーテスト、QMK のマクロ・独自キーコード、`TT` / `DF`。レイヤーの追加・名前変更は ZMK Studio 公式アプリで |
+| 使えないもの | キーテスト、QMK のマクロ・独自キーコード、`TT` / `DF`。レイヤーの追加・名前変更は ZMK Studio 公式アプリで。F13〜F24 と日本語キーは設定が必要（下の 4.） |
 
 **ファームウェアの準備**（GitHub の `zmk-config` リポジトリでビルドする場合）
 
-1. `build.yaml` で、USB につなぐ側（分割なら左 = セントラル側）に Studio を有効にします。
+1. `build.yaml` で Studio を有効にします（例は、ZMK に最初から入っている XIAO 用の shield `hummingbird`）。
 
    ```yaml
    include:
      - board: xiao_ble//zmk
-       shield: corne_left
+       shield: hummingbird
        snippet: studio-rpc-usb-uart
        cmake-args: -DCONFIG_ZMK_STUDIO=y
-     - board: xiao_ble//zmk
-       shield: corne_right
    ```
-   ※ board 名は ZMK のバージョンによって違います（新しい ZMK は `xiao_ble//zmk`、古い ZMK は `seeeduino_xiao_ble`）。ZMK Studio は 2024 年 11 月以降の ZMK で使えます。
+   - `shield` には、XIAO 用に作られた自分のキーボードの名前を書きます。`corne_left` など **Pro Micro 用の shield は、XIAO ではビルドできません**。
+   - 分割キーボードは、USB につなぐ側（ふつうは左 = セントラル側）だけに `snippet` と `cmake-args` を付けます。
+   - board 名は ZMK のバージョンによって違います（2025 年 12 月以降の ZMK は `xiao_ble//zmk`、それより前は `seeeduino_xiao_ble`）。ZMK Studio は 2024 年 11 月以降の ZMK で使えます。
 
 2. キーマップ（`.keymap`）のどこかに、ロック解除用の `&studio_unlock` を置きます。
 
@@ -296,14 +298,26 @@ XIAO BLE（XIAO nRF52840 / nRF52840 Sense）は、ワイヤレス対応の **ZMK
    >;
    ```
 
-3. 画面で使うための予備のレイヤーがほしい場合は、空のレイヤーを `status = "reserved";` で追加しておきます。
+3. 画面で使うための予備のレイヤーがほしい場合は、キーの数だけ `&trans` を並べたレイヤーを、`.keymap` の最後のレイヤーの後ろに足しておきます。
 
    ```c
-   extra1 { status = "reserved"; };
-   extra2 { status = "reserved"; };
+   extra1 {
+       display-name = "Extra 1";
+       bindings = <&trans &trans &trans /* … キーの数だけ … */>;
+   };
    ```
+   ※ ZMK の説明にある `status = "reserved";` の予備レイヤーは、ZMK Studio 公式アプリで追加するまで、このツールには表示されません。
 
-4. 自作キーボード（自分で書いた shield）の場合は、キーの位置を書いた **物理配列**（`zmk,physical-layout`）が必要です。Corne など ZMK に入っている多くの機種には最初から入っています。
+4. **F13〜F24 や日本語キー（変換・無変換・かな・¥ など）をこのツールから割り当てたい場合**は、`.conf` に次の 2 行を足します。標準設定の ZMK は、これらのキーを Studio から受け付けません。
+
+   ```
+   CONFIG_ZMK_HID_REPORT_TYPE_NKRO=y
+   CONFIG_ZMK_HID_KEYBOARD_NKRO_EXTENDED_REPORT=y
+   ```
+   ※ この設定にすると、Android や一部の BIOS / UEFI 画面でキーボードが動かなくなることがあります。それが困る場合は、これらのキーを `.keymap` に直接書いてください。
+   直接書いたキーをこの画面で別のキーに変えると、画面からは元に戻せません（変える前に確認が出ます。戻すには「キーマップを初期状態に戻す」）。
+
+5. 自作キーボード（自分で書いた shield）の場合は、キーの位置を書いた **物理配列**（`zmk,physical-layout`）が必要です。
 
    ```c
    #include <physical_layouts.dtsi>
@@ -323,16 +337,25 @@ XIAO BLE（XIAO nRF52840 / nRF52840 Sense）は、ワイヤレス対応の **ZMK
    };
    ```
 
-5. できた `.uf2` を書き込みます。XIAO BLE は **RESET ボタンを素早く 2 回押す**と `XIAO-SENSE` などのドライブが現れるので、そこへコピーします。
+6. できた `.uf2` を書き込みます。XIAO BLE は **RESET ボタンを素早く 2 回押す**と `XIAO-BOOT` や `XIAO-SENSE` という名前のドライブが現れるので、そこへコピーします。
 
-**注意**：Studio（このツール）でキーマップを変更したあとは、`.keymap` ファイルを書き換えて書き込み直しても、メニューの「キーマップを初期状態に戻す」を実行してキーボードを再起動するまで反映されません（ZMK の仕様）。
+**`.keymap` をあとから書き換えたとき**：この画面で一度変更したキーは、`.keymap` を書き換えて書き込み直しても、画面で決めた内容のままです（変更していないキーと、最後に足したレイヤーは、新しい `.keymap` のとおりになります）。
+すべてを新しい `.keymap` の内容にしたいときは、書き込んだあとに、メニューの「キーマップを初期状態に戻す」を実行してください。すぐに反映されます（画面で行った変更は消えるので、残したいときは、先に「キーマップを書き出す」で保存しておいてください）。
 
 **つながらないとき**
-- USB：一覧にポートが出ないときは、ケーブルがデータ通信対応か、Studio を有効にした側（左）を挿しているか確認してください。Linux では、ユーザーを `dialout` グループ（Arch 系は `uucp`）に追加してログインし直す必要があります。
-- Bluetooth：先に OS の設定でキーボードをペアリングしておいてください。ZMK 公式では、Bluetooth 接続で動作確認されているのは Linux のブラウザとデスクトップアプリのみです。うまくいかないときは USB を使ってください。USB と Bluetooth の両方でつながっているときは、キーボードの出力先（USB / BLE）を接続に使う方と同じにしてください。
+- USB
+  - 一覧にポートが出ない：ケーブルがデータ通信対応か、Studio を有効にした側（左）を挿しているか確認してください。Linux では、ユーザーを `dialout` グループ（Arch 系は `uucp`）に追加してログインし直す必要があります。
+  - ポートは出るのに応答がない：キーボードの出力先が Bluetooth になっていると、USB からは応答しません。`&out OUT_USB` のキーで USB に切り替えてください。
+  - ポートを開けない：ZMK Studio 公式アプリや、ブラウザの別のタブで使っていないか確認してください。
+- Bluetooth
+  - **Windows / macOS では USB を使ってください**。このツールは Chrome と同じ仕組み（Web Bluetooth）を使うため、パソコンに接続済みのキーボードを見つけられないことがほとんどです（ZMK 公式の Web 版も、Bluetooth は Linux だけの対応です）。
+  - Linux の Chrome では、`chrome://flags/#enable-experimental-web-platform-features` を有効にする必要があります（デスクトップ版は不要）。
+  - 先に OS の設定でペアリングし、USB もつないでいるときは `&out OUT_BLE` のキーで出力先を Bluetooth にしてください。
 - ブラウザ版は Chrome / Edge（Web Serial・Web Bluetooth が使えるブラウザ）が必要です。
 
-**その他の XIAO**：Seeeduino XIAO（SAMD21）は QMK では使えないため、ZMK（board: `seeeduino_xiao`、USB 接続のみ）で使ってください（Studio の動作は未確認）。
+**その他の XIAO**
+- Seeeduino XIAO（SAMD21）：QMK では使えないため、ZMK（board: `seeeduino_xiao//zmk`、USB 接続のみ）で使ってください（Studio の動作は未確認）。
+- XIAO ESP32C3 / ESP32C6 / ESP32S3、RP2350 など：QMK は対応しておらず、ZMK にも設定済みの board がないため、このツールでも使えません。
 
 ## 配列定義（キーの並び）について
 
