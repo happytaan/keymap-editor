@@ -24,7 +24,8 @@ const state = {
   tested: new Set(),
   tab: 'basic',
   vial: null,         // Vial ファームウェアなら { protocol, uid }
-  defSource: '',      // 配列定義の入手元: 'vial' | 'saved' | 'demo'
+  defSource: '',      // 配列定義の入手元: 'vial' | 'saved' | 'demo' | 'zmk'
+  zmk: null,          // ZMK Studio のキーボードなら ZmkDevice（dev と同じもの）
 };
 
 /* ================= 設定（言語・背景など） ================= */
@@ -94,6 +95,10 @@ function applyTexts() {
   const hasHid = 'hid' in navigator;
   $('#hidSupport').innerHTML = hasHid ? t(IS_DESKTOP ? 'hid.desktop' : 'hid.browser') : t('hid.unsupported');
   $('#stepConnect').innerHTML = t(IS_DESKTOP && hasHid ? 'welcome.step2Desktop' : 'welcome.step2');
+  $('#zmkSupport').textContent = ZMK.hasSerial() || ZMK.hasBluetooth()
+    ? t(IS_DESKTOP ? 'zmk.support.desktop' : 'zmk.support.browser')
+    : t('zmk.support.none');
+  $('#btnZmk').title = t('zmk.btnTitle');
   closePicker();
   setStatus();
   if (state.dev && state.def) renderAll();
@@ -140,6 +145,9 @@ function renderSettings() {
 /* ================= 表示用 ================= */
 /** キーコードの表示情報（配列定義に customKeycodes があれば、その名前を使う） */
 function describe(code) {
+  if (state.zmk && code >= ZMK.RAW_BASE) {
+    return state.zmk.describeRaw(code) || { expr: hex4(code), main: hex4(code), sub: '', kind: 'unknown' };
+  }
   const ck = state.def && Array.isArray(state.def.customKeycodes) ? state.def.customKeycodes : null;
   if (ck && code >= 0x7e00 && code < 0x7e00 + ck.length) {
     const c = ck[code - 0x7e00] || {};
@@ -190,7 +198,9 @@ function setStatus() {
   const d = state.dev;
   $('#statusDot').className = 'dot' + (d ? (d.isMock ? ' demo' : ' on') : '');
   $('#deviceName').textContent = d ? (state.def && state.def.name) || d.name : t('notConnected');
-  $('#deviceMeta').textContent = d && state.def
+  $('#deviceMeta').textContent = d && state.def && state.zmk
+    ? t('status.metaZmk', { via: state.zmk.t.label, layers: state.layers, keys: state.keys.length })
+    : d && state.def
     ? t('status.meta', {
       id: devKey(d.vendorId, d.productId),
       proto: state.vial ? `Vial v${state.vial.protocol}` : `VIA v${state.proto}`,
@@ -200,6 +210,9 @@ function setStatus() {
     : '';
   $('#welcome').hidden = !!(d && state.def);
   $('#editor').hidden = !(d && state.def);
+  $('#testerToggle').hidden = !!state.zmk; // ZMK Studio には押したキーを読む機能がない
+  // ZMK では配列はキーボードから読むので配列定義ファイルは使わない。keymap.c も QMK 用
+  for (const a of ['loadDef', 'forgetDef', 'exportC']) $(`#menuList [data-action="${a}"]`).hidden = !!state.zmk;
 }
 
 /* ================= 接続・認識 ================= */
@@ -214,6 +227,7 @@ async function requestDevice() {
 }
 
 async function connect(dev) {
+  if (dev.isZmk) return connectZmk(dev);
   await disconnect(true);
   try {
     await dev.open();
@@ -247,12 +261,84 @@ async function connect(dev) {
   }
 }
 
+/* ---- ZMK（XIAO BLE など）: ZMK Studio で接続 ---- */
+async function requestZmk(kind) {
+  if (kind === 'usb' && !ZMK.hasSerial()) { toast(t('zmk.noSerial'), true); return; }
+  if (kind === 'ble' && !ZMK.hasBluetooth()) { toast(t('zmk.noBluetooth'), true); return; }
+  let dev;
+  try {
+    dev = kind === 'ble' ? await ZMK.requestBluetooth() : await ZMK.requestSerial();
+  } catch (e) {
+    if (e && e.name === 'NotFoundError') return; // 選択画面でキャンセル
+    toast(t('err.connect', { msg: e.message }), true);
+    return;
+  }
+  await connect(dev);
+}
+
+async function connectZmk(dev) {
+  await disconnect(true);
+  try {
+    progress(0, t('zmk.connecting'));
+    await dev.open();
+    state.dev = dev;
+    state.zmk = dev;
+    state.proto = 0;
+    state.vial = null;
+    dev.onDisconnect = () => {
+      if (state.dev !== dev) return;
+      disconnect(true);
+      toast(t('unplugged', { name: dev.name }));
+    };
+    dev.onSaveError = e => toast(t('zmk.saveError', { msg: e.message }), true);
+    dev.onNotify = (type, v) => { if (type === 'lock' && v && unlockSession && unlockSession.zmk) closeUnlock(true); };
+    progress(null);
+    if (!(await dev.isUnlocked()) && !(await zmkUnlock())) { await disconnect(true); return; }
+    progress(0, t('zmk.loading'));
+    const def = await dev.load(p => progress(p, t('zmk.loading')));
+    progress(null);
+    state.defSource = 'zmk';
+    if (dev.t.kind === 'usb') { try { localStorage.setItem('kmzmkport', devKey(dev.vendorId, dev.productId)); } catch (_) {} }
+    await loadDefinition(def);
+  } catch (e) {
+    console.error(e);
+    progress(null);
+    toast(t('err.comm', { msg: e.message }), true);
+    if (state.dev !== dev) { try { await dev.close(); } catch (_) {} } // 開いたポートを閉じておく
+    await disconnect(true);
+  }
+}
+
+/** ZMK のロック解除: キーマップに割り当てた &studio_unlock のキーが押されるのを待つ */
+function zmkUnlock() {
+  if (unlockSession) return unlockSession.promise;
+  const dev = state.zmk;
+  $('#unlockWhy').textContent = t('zmk.unlockWhy');
+  $('#unlockBody').innerHTML = t('zmk.unlockBody');
+  $('#unlockKeys').textContent = '';
+  $('#unlockState').textContent = t('zmk.unlockWait');
+  $('.unlock-progress').classList.add('waiting');
+  let resolve;
+  const promise = new Promise(r => { resolve = r; });
+  unlockSession = { promise, resolve, active: true, zmk: true };
+  $('#unlockDialog').show();
+  (async () => {
+    const s = unlockSession;
+    while (s.active) {
+      await sleep(800);
+      if (!s.active) break;
+      try { if (await dev.isUnlocked()) { closeUnlock(true); toast(t('unlock.done')); } } catch (_) { /* 応答待ち */ }
+    }
+  })();
+  return promise;
+}
+
 async function disconnect(silent) {
   stopTester();
   closePicker();
   if (state.dev) { try { await state.dev.close(); } catch (_) {} }
   closeUnlock(false);
-  Object.assign(state, { dev: null, def: null, keymap: null, sel: null, layer: 0, keys: [], vial: null, defSource: '' });
+  Object.assign(state, { dev: null, def: null, keymap: null, sel: null, layer: 0, keys: [], vial: null, defSource: '', zmk: null });
   state.tested.clear();
   setStatus();
   if (!silent) toast(t('disconnected'));
@@ -350,7 +436,7 @@ async function loadDefinition(def) {
   state.def = def;
   state.rows = def.matrix.rows;
   state.cols = def.matrix.cols;
-  state.keys = KLE.parse(def.layouts.keymap);
+  state.keys = def.keys || KLE.parse(def.layouts.keymap);
   state.layers = await state.dev.getLayerCount();
   state.layer = Math.min(state.layer, state.layers - 1);
   const optKey = 'kmopt:' + devKey(state.dev.vendorId, state.dev.productId);
@@ -363,7 +449,7 @@ async function loadDefinition(def) {
   setStatus();
   renderAll();
   const name = def.name || state.dev.name;
-  toast(t(state.defSource === 'vial' ? 'recognizedVial' : 'recognized', { name }));
+  toast(t(state.defSource === 'vial' ? 'recognizedVial' : state.defSource === 'zmk' ? 'recognizedZmk' : 'recognized', { name }));
 }
 
 /* ================= 描画 ================= */
@@ -380,7 +466,8 @@ function renderLayerTabs() {
   el.innerHTML = '';
   for (let l = 0; l < state.layers; l++) {
     const b = document.createElement('button');
-    b.textContent = `Layer ${l}`;
+    const zl = state.zmk && state.zmk.layers[l];
+    b.textContent = zl && zl.name ? `${l}: ${zl.name}` : `Layer ${l}`;
     b.className = l === state.layer ? 'active' : '';
     b.onclick = () => { state.layer = l; renderLayerTabs(); renderKeyboard(); renderInspector(); syncBuilderFromSelection(); };
     el.appendChild(b);
@@ -390,6 +477,20 @@ function renderLayerTabs() {
 function renderLayoutOptions() {
   const el = $('#layoutOptions');
   el.innerHTML = '';
+  if (state.zmk) {
+    const z = state.zmk;
+    if (z.layouts.length < 2) return;
+    const label = document.createElement('label');
+    label.append(t('zmk.layout') + ' ');
+    const sel = document.createElement('select');
+    sel.id = 'zmkLayout';
+    z.layouts.forEach((l, i) => sel.add(new Option(l.name || `#${i}`, i)));
+    sel.value = z.activeLayout;
+    sel.onchange = () => switchZmkLayout(+sel.value);
+    label.append(sel);
+    el.appendChild(label);
+    return;
+  }
   const labels = (state.def.layouts && state.def.layouts.labels) || [];
   labels.forEach((lab, g) => {
     const label = document.createElement('label');
@@ -411,6 +512,19 @@ function renderLayoutOptions() {
     el.appendChild(label);
   });
 }
+async function switchZmkLayout(i) {
+  try {
+    const def = await state.zmk.setActiveLayout(i);
+    state.def = def;
+    state.keys = def.keys;
+    state.cols = def.matrix.cols;
+    state.keymap = await state.zmk.readKeymap(state.layers, state.rows, state.cols);
+    state.sel = null;
+    setStatus();
+    renderAll();
+  } catch (e) { toast(t('err.generic', { msg: e.message }), true); renderLayoutOptions(); }
+}
+
 function setOption(g, v) {
   state.options[g] = v;
   localStorage.setItem('kmopt:' + devKey(state.dev.vendorId, state.dev.productId), JSON.stringify(state.options));
@@ -468,7 +582,7 @@ function renderKeyboard() {
       sub.textContent = d.sub;
       cap.appendChild(sub);
     }
-    el.title = `${d.expr}\n${t('key.title', { row: k.row, col: k.col })}`;
+    el.title = `${d.expr}\n${state.zmk ? `#${k.col}` : t('key.title', { row: k.row, col: k.col })}`;
     el.appendChild(cap);
 
     el.addEventListener('click', () => select(k.row, k.col));
@@ -526,9 +640,12 @@ function renderInspector() {
   const code = codeAt(state.sel.row, state.sel.col);
   const d = describe(code);
   capBox.appendChild(miniCap(code, 'insp-mini'));
-  $('#inspPos').innerHTML = `<span class="sel-badge">${escapeHtml(t('selected'))}</span> ${escapeHtml(t('insp.pos', { layer: state.layer, row: state.sel.row, col: state.sel.col }))}<br>`
-    + `<b>${escapeHtml(d.main.replace('\n', ' ') || t('insp.empty'))}</b> <span class="muted">${hex4(code)}</span>`;
+  const pos = state.zmk ? t('zmk.pos', { layer: state.layer, n: state.sel.col }) : t('insp.pos', { layer: state.layer, row: state.sel.row, col: state.sel.col });
+  const raw = state.zmk && code >= ZMK.RAW_BASE ? state.zmk.raw[code - ZMK.RAW_BASE] : null;
+  $('#inspPos').innerHTML = `<span class="sel-badge">${escapeHtml(t('selected'))}</span> ${escapeHtml(pos)}<br>`
+    + `<b>${escapeHtml(d.main.replace('\n', ' ') || t('insp.empty'))}</b> <span class="muted">${raw ? escapeHtml(d.title || '') : hex4(code)}</span>`;
   input.value = d.expr;
+  if (state.zmk) hint.textContent = t('zmk.inspHint');
 }
 
 /* ================= 書き込み ================= */
@@ -542,7 +659,7 @@ async function assign(row, col, code, { advance = false } = {}) {
   renderKeyboard();
   renderInspector();
   try {
-    await state.dev.setKeycode(state.layer, row, col, code);
+    await zmkRetry(() => state.dev.setKeycode(state.layer, row, col, code));
   } catch (e) {
     state.keymap[i] = old;
     renderKeyboard(); renderInspector();
@@ -550,6 +667,15 @@ async function assign(row, col, code, { advance = false } = {}) {
     return;
   }
   if (advance) selectNext();
+}
+
+/** ZMK: 操作中に再びロックされた（しばらく触らないと自動でロックされる）ときは、解除してからやり直す */
+async function zmkRetry(fn) {
+  try { return await fn(); } catch (e) {
+    if (!(state.zmk && e.locked)) throw e;
+    if (!(await zmkUnlock())) throw e;
+    return fn();
+  }
 }
 
 async function swap(r1, c1, r2, c2) {
@@ -564,7 +690,7 @@ function applyExpr() {
   if (!state.sel) return;
   const input = $('#inspExpr');
   try {
-    const code = KC.parse(input.value);
+    const code = parseExpr(input.value);
     assign(state.sel.row, state.sel.col, code);
   } catch (e) {
     input.classList.add('error');
@@ -573,14 +699,37 @@ function applyExpr() {
   }
 }
 
+/** 入力欄・読み込んだファイルの式 → コード（ZMK のときは ZMK(動作, 引数1, 引数2) も使える） */
+function parseExpr(text) {
+  const str = String(text).trim();
+  if (state.zmk && /^ZMK\s*\(/i.test(str)) {
+    const m = str.match(/^ZMK\s*\(\s*(-?\w+)\s*,\s*(\w+)\s*,\s*(\w+)\s*\)$/i);
+    if (!m) throw new Error(t('zmk.exprHelp'));
+    return zmkCode(Number(m[1]), Number(m[2]), Number(m[3]));
+  }
+  const code = KC.parse(str);
+  if (state.zmk && !state.zmk.canEncode(code)) throw new Error(t('zmk.unsupported') + ' (' + str + ')');
+  return code;
+}
+
+/** ZMK の割り当て（動作 ID, 引数1, 引数2）→ この画面で使うコード */
+function zmkCode(b, p1, p2) {
+  if (!state.zmk.behaviors.has(b)) throw new Error(t('zmk.unknownBehavior', { id: b }));
+  const code = state.zmk.toCode({ b, p1: p1 >>> 0, p2: p2 >>> 0 });
+  if (code == null) throw new Error(t('zmk.unsupported'));
+  return code;
+}
+
 /** パレットから割り当て（選択は動かさない。設定で「次のキーへ移す」を ON にした場合のみ移動） */
 function assignFromPalette(code) {
   if (!state.sel) { toast(t('selectFirst')); return; }
+  if (state.zmk && !state.zmk.canEncode(code)) { toast(t('zmk.unsupported'), true); return; }
   assign(state.sel.row, state.sel.col, code, { advance: !!settings.advance });
 }
 
 /* ================= パレット ================= */
 const TABS = ['basic', 'shifted', 'fn', 'mod', 'layer', 'builder', 'jis', 'numpad', 'media', 'special'];
+const paletteTabIds = () => (state.zmk ? [...TABS.filter(x => x !== 'special'), 'special', 'zmk'] : TABS);
 
 function paletteButton(code, opts = {}) {
   const d = describe(code);
@@ -593,6 +742,13 @@ function paletteButton(code, opts = {}) {
   b.draggable = true;
   b.addEventListener('dragstart', e => { e.dataTransfer.setData('text/x-kc', String(code)); e.dataTransfer.effectAllowed = 'copy'; });
   b.addEventListener('click', () => assignFromPalette(code));
+  if (state.zmk && !state.zmk.canEncode(code)) {
+    // ZMK にない機能（QMK のマクロなど）は押せないように
+    b.disabled = true;
+    b.draggable = false;
+    b.classList.add('unsupported');
+    b.title = t('zmk.unsupported') + '\n' + d.expr;
+  }
   return b;
 }
 
@@ -614,7 +770,8 @@ const fnKeys = () => Array.from({ length: Math.max(0, state.layers - 1) }, (_, i
 function renderPalette() {
   const tabs = $('#paletteTabs');
   tabs.innerHTML = '';
-  for (const id of TABS) {
+  if (!paletteTabIds().includes(state.tab)) state.tab = 'basic';
+  for (const id of paletteTabIds()) {
     const b = document.createElement('button');
     b.textContent = t('tab.' + id);
     b.dataset.tab = id;
@@ -652,7 +809,7 @@ function renderPalette() {
       break;
     }
     case 'layer': {
-      for (const fn of ['MO', 'TG', 'TO', 'TT', 'OSL', 'DF']) {
+      for (const fn of state.zmk ? ['MO', 'TG', 'TO', 'OSL'] : ['MO', 'TG', 'TO', 'TT', 'OSL', 'DF']) {
         const codes = [];
         for (let l = 0; l < state.layers; l++) codes.push(KC.LAYER_FN[fn] + l);
         add(group(t('lf.' + fn), codes));
@@ -671,13 +828,123 @@ function renderPalette() {
       add(group(t('g.mouse'), codesOf('mouse')));
       break;
     }
+    case 'zmk': renderZmkTab(body); break;
     case 'special': {
       add(group(t('g.specialKeys'), codesOf('special')));
+      if (state.zmk) break; // マクロ・独自キーコードは ZMK Studio では扱えない
       add(group(t('g.macros'), Array.from({ length: 16 }, (_, i) => 0x7700 + i)));
       const ck = state.def && Array.isArray(state.def.customKeycodes) ? state.def.customKeycodes.length : 0;
       add(group(t(ck ? 'g.custom' : 'g.customGeneric'), Array.from({ length: ck || 8 }, (_, i) => 0x7e00 + i)));
       break;
     }
+  }
+}
+
+/* ---- ZMK の動作（Bluetooth の切り替えなど、QMK にない機能） ---- */
+const zmkb = { b: null, p1: 0, p2: 0 };
+
+function renderZmkTab(body) {
+  const z = state.zmk;
+  const known = new Set(Object.values(z.roles));
+  const groups = document.createElement('div');
+  groups.className = 'zmk-groups';
+  for (const beh of [...z.behaviors.values()].sort((a, b) => a.name.localeCompare(b.name))) {
+    if (known.has(beh.id)) continue; // 普通のキー・レイヤー操作などは他のタブにある
+    const list = ZMK.combos(z, beh);
+    if (!list) continue; // キーを選ぶもの（独自のホールドタップなど）は下の「ZMK の動作」で
+    const codes = list.map(c => z.toCode({ b: beh.id, p1: c.p1 >>> 0, p2: c.p2 >>> 0 })).filter(c => c != null);
+    groups.appendChild(group(beh.name, codes));
+  }
+  if (groups.childElementCount) body.appendChild(groups);
+  renderZmkBuilder(body);
+}
+
+/** 動作と引数を自分で選ぶカード（どの動作でも割り当てられる） */
+function renderZmkBuilder(body) {
+  const z = state.zmk;
+  const all = [...z.behaviors.values()].sort((a, b) => a.name.localeCompare(b.name));
+  if (!all.length) return;
+  if (!z.behaviors.has(zmkb.b)) Object.assign(zmkb, { b: (all.find(b => b.id !== z.roles.trans) || all[0]).id, p1: 0, p2: 0 });
+  const beh = z.behaviors.get(zmkb.b);
+  const set = beh.sets.find(s => ZMK.matches(z, s.param1, zmkb.p1)) || beh.sets[0] || { param1: [], param2: [] };
+
+  const c = document.createElement('section');
+  c.className = 'b-card zmk-card';
+  c.innerHTML = `<h3>${escapeHtml(t('zmk.b.title'))}</h3><p class="muted">${escapeHtml(t('zmk.b.desc'))}</p>`;
+  const row = (label, control) => {
+    const r = document.createElement('div');
+    r.className = 'b-row';
+    const l = document.createElement('span');
+    l.className = 'b-label';
+    l.textContent = label;
+    r.append(l, control);
+    c.appendChild(r);
+  };
+  const textBtn = (main, sub) => {
+    const el = document.createElement('div');
+    el.className = 'pick-label';
+    el.innerHTML = `<b>${escapeHtml(main)}</b>${sub ? `<small>${escapeHtml(sub)}</small>` : ''}`;
+    return el;
+  };
+  row(t('zmk.b.behavior'), pickButton('zmkB', textBtn(beh.name, `#${beh.id}`), a => openPicker(a, {
+    title: t('zmk.b.behavior'), value: zmkb.b,
+    sections: [{ title: '', items: all.map(b => ({ value: b.id, main: b.name, sub: `#${b.id}`, kind: 'zmk', search: b.name })) }],
+    onPick: v => { zmkb.b = +v; zmkb.p1 = firstValue(z.behaviors.get(+v), 'param1'); zmkb.p2 = firstValue(z.behaviors.get(+v), 'param2'); renderPalette(); },
+  })));
+  const p1opts = [].concat(...beh.sets.map(s => ZMK.paramOptions(z, s.param1)));
+  if (beh.sets.length && beh.sets.some(s => s.param1.length)) row(paramName(beh.sets.map(s => s.param1)), paramButton('zmkP1', p1opts, zmkb.p1, v => {
+    zmkb.p1 = v;
+    const s2 = beh.sets.find(s => ZMK.matches(z, s.param1, v));
+    if (s2 && !ZMK.matches(z, s2.param2, zmkb.p2)) zmkb.p2 = firstValue({ sets: [s2] }, 'param2');
+  }));
+  if (set.param2.length) row(paramName([set.param2]), paramButton('zmkP2', ZMK.paramOptions(z, set.param2), zmkb.p2, v => { zmkb.p2 = v; }));
+
+  const ar = document.createElement('div');
+  ar.className = 'b-apply';
+  const code = z.toCode({ b: zmkb.b, p1: zmkb.p1 >>> 0, p2: zmkb.p2 >>> 0 });
+  const pv = miniCap(code, 'preview-cap');
+  pv.id = 'pvZmk';
+  pv.draggable = true;
+  pv.addEventListener('dragstart', e => { e.dataTransfer.setData('text/x-kc', String(code)); e.dataTransfer.effectAllowed = 'copy'; });
+  const ex = document.createElement('code');
+  ex.className = 'preview';
+  ex.textContent = describe(code).expr;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'primary';
+  btn.id = 'zmkApply';
+  btn.textContent = t('b.apply');
+  btn.disabled = !state.sel;
+  btn.onclick = () => { if (!state.sel) { toast(t('selectFirst')); return; } assign(state.sel.row, state.sel.col, code); };
+  ar.append(pv, ex, btn);
+  c.appendChild(ar);
+  body.appendChild(c);
+
+  function firstValue(b, which) {
+    const s = b.sets[0];
+    if (!s || !s[which].length) return 0;
+    const o = ZMK.paramOptions(z, s[which]).find(x => !x.hid);
+    return o ? o.value : ZMK.qmkToUsage(0x04);
+  }
+  function paramName(lists) {
+    const names = [...new Set([].concat(...lists).map(d => d.name).filter(Boolean))];
+    return names.length === 1 ? names[0] : t('zmk.b.param');
+  }
+  function paramButton(role, opts, value, onPick) {
+    const hid = opts.some(o => o.hid);
+    const fixed = opts.filter(o => !o.hid);
+    const cur = fixed.find(o => o.value === value);
+    const q = ZMK.usageToQmk(value);
+    const content = cur ? textBtn(cur.label, cur.sub || '') : hid && q != null ? miniCap(q) : textBtn(String(value));
+    return pickButton(role, content, a => openPicker(a, {
+      title: paramName([opts.map(o => ({ name: o.group || '' }))]) || t('zmk.b.param'),
+      value: cur ? 'v:' + value : q != null ? 'k:' + q : '',
+      sections: [
+        ...(fixed.length ? [{ title: '', items: fixed.map(o => ({ value: 'v:' + o.value, main: o.label, sub: o.sub || (o.label === String(o.value) ? '' : String(o.value)), kind: o.layer ? 'layer' : 'zmk', search: `${o.label} ${o.group || ''}` })) }] : []),
+        ...(hid ? keySections().map(sec => ({ ...sec, items: sec.items.filter(i => ZMK.qmkToUsage(+i.value) != null).map(i => ({ ...i, value: 'k:' + i.value })) })).filter(sec => sec.items.length) : []),
+      ],
+      onPick: v => { const [k, n] = [v.slice(0, 1), +v.slice(2)]; onPick(k === 'k' ? ZMK.qmkToUsage(n) : n); renderPalette(); },
+    }));
   }
 }
 
@@ -990,9 +1257,14 @@ function syncBuilderFromSelection() {
     else if (c >= 0x04 && c <= 0xff) { builder.tap = c; builder.comboKey = c; }
     else if (c >= 0x0100 && c <= 0x1fff) { builder.comboMods = (c >> 8) & 0x1f; builder.comboKey = c & 0xff; }
     else if ((c & 0xffe0) === 0x52a0) builder.osm = c & 0x1f;
+    if (state.zmk) {
+      const z = state.zmk;
+      const r = c >= ZMK.RAW_BASE ? z.raw[c - ZMK.RAW_BASE] : z.fromCode(c);
+      if (r) Object.assign(zmkb, { b: r.b, p1: r.p1, p2: r.p2 });
+    }
     if (builder.hold.startsWith('l:') && +builder.hold.slice(2) >= state.layers) builder.hold = 'l:' + (state.layers - 1);
   }
-  if (state.tab === 'builder' && state.def) renderPalette();
+  if ((state.tab === 'builder' || state.tab === 'zmk') && state.def) renderPalette();
 }
 
 /* ================= Vial のロック解除 ================= */
@@ -1015,6 +1287,8 @@ function runUnlock(keys, why) {
   if (unlockSession) return unlockSession.promise;
   const dlg = $('#unlockDialog');
   $('#unlockWhy').textContent = t('unlock.why', { why });
+  $('#unlockBody').innerHTML = t('unlock.body');
+  $('.unlock-progress').classList.remove('waiting');
   const names = keys.map(k => {
     const d = describe(codeAt(k.row, k.col, 0));
     return t('unlock.keyName', { label: (d.main || '').replace('\n', ' ') || t('insp.empty'), row: k.row, col: k.col });
@@ -1172,12 +1446,12 @@ async function importKeymap() {
     if (!Array.isArray(data.layers)) throw new Error(t('err.noLayers'));
     const codes = state.keymap.slice();
     data.layers.slice(0, state.layers).forEach((rows, l) => rows.slice(0, state.rows).forEach((row, r) => row.slice(0, state.cols).forEach((e, c) => {
-      codes[idx(l, r, c)] = typeof e === 'number' ? e : KC.parse(e);
+      codes[idx(l, r, c)] = typeof e === 'number' ? e : parseExpr(e);
     })));
     if (!confirm(t('confirm.import'))) return;
     if (codes.some((c, i) => c === QK_BOOT && state.keymap[i] !== QK_BOOT) && !(await ensureUnlocked(t('unlock.why.import')))) return;
     progress(0, t('progress.writing'));
-    await state.dev.writeKeymap(codes, p => progress(p, t('progress.writing')));
+    await zmkRetry(() => state.dev.writeKeymap(codes, p => progress(p, t('progress.writing'))));
     state.keymap = codes;
     renderKeyboard(); renderInspector();
     toast(t('imported'));
@@ -1213,9 +1487,10 @@ function exportKeymapC() {
 }
 
 async function resetKeymap() {
-  if (!confirm(t('confirm.reset'))) return;
+  if (!confirm(t(state.zmk ? 'zmk.confirmReset' : 'confirm.reset'))) return;
   try {
-    await state.dev.resetKeymap();
+    await zmkRetry(() => state.dev.resetKeymap());
+    if (state.zmk) { toast(t('zmk.resetDone')); return; }
     state.keymap = await state.dev.readKeymap(state.layers, state.rows, state.cols);
     renderKeyboard(); renderInspector();
     toast(t('resetDone'));
@@ -1226,8 +1501,15 @@ async function resetKeymap() {
 function bindUI() {
   $('#btnConnect').onclick = requestDevice;
   $('#btnDemo').onclick = $('#btnDemo2').onclick = () => connect(new MockDevice());
-  $('#btnMenu').onclick = e => { e.stopPropagation(); $('#menuList').hidden = !$('#menuList').hidden; };
-  document.addEventListener('click', () => { $('#menuList').hidden = true; });
+  $('#btnMenu').onclick = e => { e.stopPropagation(); $('#zmkMenu').hidden = true; $('#menuList').hidden = !$('#menuList').hidden; };
+  $('#btnZmk').onclick = e => { e.stopPropagation(); $('#menuList').hidden = true; $('#zmkMenu').hidden = !$('#zmkMenu').hidden; };
+  $('#zmkMenu').addEventListener('click', e => {
+    const b = e.target.closest('button[data-zmk]');
+    if (b) { $('#zmkMenu').hidden = true; requestZmk(b.dataset.zmk); }
+  });
+  $('#btnZmkUsb').onclick = () => requestZmk('usb');
+  $('#btnZmkBle').onclick = () => requestZmk('ble');
+  document.addEventListener('click', () => { $('#menuList').hidden = true; $('#zmkMenu').hidden = true; });
   $('#menuList').addEventListener('click', async e => {
     const a = e.target.dataset.action;
     if (!a) return;
@@ -1303,12 +1585,30 @@ function bindUI() {
   } else {
     $('#btnConnect').disabled = true;
   }
+  // ZMK（USB）: 一度つないだキーボードは、挿すだけで接続
+  if (ZMK.hasSerial()) {
+    navigator.serial.addEventListener('connect', e => {
+      if (isRememberedZmkPort(e.target) && (!state.dev || state.dev.isMock)) connect(ZMK.fromPort(e.target));
+    });
+  }
+}
+
+function isRememberedZmkPort(port) {
+  let key = null;
+  try { key = localStorage.getItem('kmzmkport'); } catch (_) {}
+  const info = port.getInfo ? port.getInfo() : {};
+  return !!key && !!info.usbVendorId && devKey(info.usbVendorId, info.usbProductId) === key;
 }
 
 async function autoConnect() {
-  if (!('hid' in navigator)) return;
-  const devices = (await navigator.hid.getDevices()).filter(VIA.isViaDevice);
-  if (devices.length) await connect(new ViaDevice(devices[0]));
+  if ('hid' in navigator) {
+    const devices = (await navigator.hid.getDevices()).filter(VIA.isViaDevice);
+    if (devices.length) { await connect(new ViaDevice(devices[0])); return; }
+  }
+  if (ZMK.hasSerial()) {
+    const port = (await navigator.serial.getPorts()).find(isRememberedZmkPort);
+    if (port) await connect(ZMK.fromPort(port));
+  }
 }
 
 if (window.desktop && window.desktop.setLanguage) window.desktop.setLanguage(I18N.lang);

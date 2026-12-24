@@ -399,3 +399,18 @@ dialog.unlock p { margin: 6px 0; line-height: 1.6; }
 .unlock-progress div { height: 100%; width: 0; background: #ffb35b; transition: width .1s; }
 .key.unlock-key .cap { outline: 3px solid #ffb35b; outline-offset: 1px; animation: unlockPulse 1s infinite; opacity: 1 !important; }
 @keyframes unlockPulse { 50% { box-shadow: 0 0 16px #ffb35b; } }
+
+/* ---- ZMK（XIAO BLE など） ---- */
+.k-zmk .main { color: var(--accent); }
+.k-zmk .sub { color: var(--muted); }
+.key.k-zmk .cap { box-shadow: inset 0 -4px 0 color-mix(in srgb, var(--accent) 70%, transparent); }
+.pk.k-zmk { color: var(--accent); }
+.pk.unsupported, .pk:disabled { opacity: .32; cursor: not-allowed; filter: grayscale(.7); }
+.pk.unsupported:active { transform: none; }
+.zmk-groups { display: flex; flex-wrap: wrap; gap: 0 28px; margin-bottom: 8px; }
+.zmk-card { max-width: 640px; }
+.welcome-zmk { margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--line); }
+.welcome-zmk h2 { font-size: 17px; margin: 8px 0 0; }
+.welcome-zmk button { margin-right: 6px; }
+.unlock-progress.waiting div { width: 35% !important; animation: zmkwait 1.4s ease-in-out infinite; }
+@keyframes zmkwait { 0% { transform: translateX(-100%); } 100% { transform: translateX(290%); } }

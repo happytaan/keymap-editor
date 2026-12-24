@@ -20,6 +20,13 @@
     </div>
     <div class="actions">
       <button id="btnConnect" class="primary" data-i18n="connect">キーボードを接続</button>
+      <div class="menu">
+        <button id="btnZmk" aria-haspopup="true" data-i18n-title="zmk.btnTitle" title="">ZMK ▾</button>
+        <div class="menu-list" id="zmkMenu" hidden>
+          <button data-zmk="usb" data-i18n="zmk.viaUsb">USB で接続（Web Serial）</button>
+          <button data-zmk="ble" data-i18n="zmk.viaBle">Bluetooth で接続</button>
+        </div>
+      </div>
       <button id="btnDemo" data-i18n="demo">デモ</button>
       <button id="btnSettings" class="icon" data-i18n-title="settings" title="設定">⚙</button>
       <div class="menu">
@@ -50,6 +57,15 @@
       </ol>
       <p class="muted" id="hidSupport"></p>
       <p><button id="btnDemo2" data-i18n="welcome.demo">実機なしでデモを試す</button></p>
+      <div class="welcome-zmk">
+        <h2 data-i18n="welcome.zmkTitle"></h2>
+        <p data-i18n-html="welcome.zmkLead"></p>
+        <p>
+          <button id="btnZmkUsb" data-i18n="zmk.viaUsb"></button>
+          <button id="btnZmkBle" data-i18n="zmk.viaBle"></button>
+        </p>
+        <p class="muted" id="zmkSupport"></p>
+      </div>
     </section>
 
     <!-- 編集画面 -->
@@ -58,7 +74,7 @@
         <div class="layers" id="layerTabs"></div>
         <div class="spacer"></div>
         <div id="layoutOptions" class="layout-options"></div>
-        <label class="toggle" data-i18n-title="tester.title">
+        <label class="toggle" id="testerToggle" data-i18n-title="tester.title">
           <input type="checkbox" id="chkTester"> <span data-i18n="tester">キーテスト</span>
         </label>
       </div>
@@ -116,7 +132,7 @@
   <dialog id="unlockDialog" class="unlock">
     <h3 data-i18n="unlock.title"></h3>
     <p id="unlockWhy"></p>
-    <p data-i18n-html="unlock.body"></p>
+    <p id="unlockBody" data-i18n-html="unlock.body"></p>
     <p class="unlock-keys" id="unlockKeys"></p>
     <div class="unlock-progress"><div id="unlockBar"></div></div>
     <p class="muted" id="unlockState"></p>
@@ -159,6 +175,7 @@
   <script src="js/kle.js"></script>
   <script src="js/vendor/xz-decompress.min.js"></script>
   <script src="js/via.js"></script>
+  <script src="js/zmk.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

@@ -1,6 +1,7 @@
 # Keymap Editor
 
-Pro Micro（ATmega32U4）などで作った QMK キーボードのキーマップを、画面上でマウス操作で書き換えるツールです。
+Pro Micro（ATmega32U4）や Seeed XIAO RP2040 などで作った QMK キーボードのキーマップを、画面上でマウス操作で書き換えるツールです。
+Seeed XIAO BLE（nRF52840）などの **ZMK** キーボードにも、ZMK Studio の通信方式で対応しています（USB / Bluetooth）。
 **デスクトップアプリ版**（Windows / macOS / Linux）と、**ブラウザ版**（Chrome / Edge）の両方で動きます。中身のコードは共通です。
 
 ![画面](screenshot.png)
@@ -26,6 +27,7 @@ Pro Micro（ATmega32U4）などで作った QMK キーボードのキーマッ�
 | キーテスト | 押したキーが画面で光る（配線やマトリクスの確認用） |
 | 保存 | キーマップの JSON 書き出し／読み込み、QMK `keymap.c` 形式でコピー |
 | デモ | 実機なしで仮想キーボードを使って操作を試せる |
+| ZMK | XIAO BLE（nRF52840）などの ZMK キーボードを **ZMK Studio** の方式で接続（USB シリアル / Bluetooth）。配列はキーボードから読み込み、変更は自動で保存。Bluetooth のプロファイル切り替えなど ZMK だけの動作は「ZMK」タブから |
 | 言語 | 日本語 / English（⚙ 設定から切り替え） |
 | 背景 | 標準・かわいい・歯車・メカの 4 種類と、好きな画像（16:9 / 1920×1080 推奨。自動で切り抜き）から選択。画面の配色も背景に合わせて変わります |
 
@@ -102,15 +104,16 @@ Chrome / Edge で `http://localhost:8000` を開き、「キーボードを接�
 
 ## キーボード側（ファームウェア）の準備
 
-画面から書き換えるには、次のどちらかのファームウェアが必要です。
+画面から書き換えるには、次のいずれかのファームウェアが必要です。
 
-| | VIA（QMK 本家） | Vial（QMK の派生版） |
-|---|---|---|
-| キーマップの読み書き | ○ | ○ |
-| 初めて挿す機種の配列表示 | 配列定義 JSON を一度読み込む必要あり | **キーボードから自動で読み込み（JSON 不要）** |
-| QK_BOOT の割り当て・キーテスト | そのまま使える | ロック解除が必要（下記） |
+| | VIA（QMK 本家） | Vial（QMK の派生版） | ZMK Studio |
+|---|---|---|---|
+| 主なマイコン | Pro Micro（ATmega32U4）、XIAO RP2040 など | 同左 | XIAO BLE（nRF52840）、nice!nano など |
+| キーマップの読み書き | ○ | ○ | ○ |
+| 初めて挿す機種の配列表示 | 配列定義 JSON を一度読み込む必要あり | **キーボードから自動で読み込み（JSON 不要）** | **キーボードから自動で読み込み** |
+| QK_BOOT の割り当て・キーテスト | そのまま使える | ロック解除が必要（下記） | 割り当ては可（接続時にロック解除）。キーテストは不可 |
 
-どちらも、キーマップは EEPROM に置かれ、USB 経由で読み書きできるようになります。
+QMK（VIA / Vial）では、キーマップは EEPROM（RP2040 ではフラッシュで代用）に置かれ、USB 経由で読み書きできるようになります。ZMK はフラッシュの設定領域に保存します。
 
 ### VIA の場合：既存のキーボード（Corne、Lily58 など）
 
@@ -204,6 +207,133 @@ Vial は QMK の派生版で、配列定義 JSON を **圧縮してマイコン�
 **容量**：配列定義は xz 圧縮されて数百バイト〜1KB 程度になります（EEPROM ではなくフラッシュに入ります）。
 それでも足りないときは、VIA の場合と同じく不要な機能（`MOUSEKEY_ENABLE` など）を切ってください。
 
+### Seeed XIAO RP2040 の場合（QMK / Vial）
+
+XIAO RP2040 は QMK・Vial の **RP2040** として動きます。このツールからは Pro Micro のキーボードとまったく同じように使えます（VIA / Vial のどちらでも可）。
+フラッシュが 2MB あるので、ATmega32U4 のような容量の心配はほぼありません（EEPROM はフラッシュで代用され、設定は不要です）。
+
+**ピン対応表**（基板の印字 → QMK で書くピン名）
+
+| 印字 | D0 | D1 | D2 | D3 | D4 | D5 | D6 | D7 | D8 | D9 | D10 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| QMK | `GP26` | `GP27` | `GP28` | `GP29` | `GP6` | `GP7` | `GP0` | `GP1` | `GP2` | `GP4` | `GP3` |
+| 別名 | A0 | A1 | A2 | A3 | SDA | SCL | TX | RX | SCK | MISO | MOSI |
+
+基板上の RGB LED（NeoPixel）はデータが `GP12`、電源が `GP11`（High で点灯）です。
+
+`keyboards/<キーボード名>/keyboard.json` の例（3 行 × 4 列、ダイオードは COL2ROW）
+```json
+{
+    "keyboard_name": "my_xiao_pad",
+    "manufacturer": "me",
+    "processor": "RP2040",
+    "bootloader": "rp2040",
+    "usb": { "vid": "0xFEED", "pid": "0x0001", "device_version": "1.0.0" },
+    "matrix_pins": {
+        "cols": ["GP26", "GP27", "GP28", "GP29"],
+        "rows": ["GP6", "GP7", "GP0"]
+    },
+    "diode_direction": "COL2ROW",
+    "features": { "bootmagic": true, "extrakey": true, "mousekey": true },
+    "layouts": {
+        "LAYOUT": {
+            "layout": [
+                {"matrix": [0, 0], "x": 0, "y": 0}, {"matrix": [0, 1], "x": 1, "y": 0}, {"matrix": [0, 2], "x": 2, "y": 0}, {"matrix": [0, 3], "x": 3, "y": 0},
+                {"matrix": [1, 0], "x": 0, "y": 1}, {"matrix": [1, 1], "x": 1, "y": 1}, {"matrix": [1, 2], "x": 2, "y": 1}, {"matrix": [1, 3], "x": 3, "y": 1},
+                {"matrix": [2, 0], "x": 0, "y": 2}, {"matrix": [2, 1], "x": 1, "y": 2}, {"matrix": [2, 2], "x": 2, "y": 2}, {"matrix": [2, 3], "x": 3, "y": 2}
+            ]
+        }
+    }
+}
+```
+キーごとに 1 ピンずつ直接つなぐ場合は、`matrix_pins` を `"direct": [["GP26", "GP27", "GP28", "GP29"]]` のように書きます。
+
+分割キーボード（左右を TRRS ケーブル 1 本でつなぐ）の場合は、次を追加します（例は D6 = `GP0` を通信に使用）。
+```json
+    "split": { "enabled": true, "serial": { "driver": "vendor", "pin": "GP0" } }
+```
+
+キーマップは VIA なら `keymaps/via/rules.mk` に `VIA_ENABLE = yes`、Vial なら上の「Vial にする場合」と同じファイルを置きます（RP2040 では容量削減の設定は不要です）。
+
+**書き込み方**：XIAO の **B（BOOT）ボタンを押したまま USB を挿す**か、挿した状態で B を押しながら R（RESET）を押すと、`RPI-RP2` というドライブが現れます。
+`qmk flash -kb <キーボード名> -km via`（Vial は `make <キーボード名>:vial:flash`）を実行するか、できた `.uf2` ファイルをそのドライブにコピーすれば完了です。
+`config.h` に `#define RP2040_BOOTLOADER_DOUBLE_TAP_RESET` を書いておくと、次回から R ボタンの 2 回押しで書き込みモードに入れます。
+
+### Seeed XIAO BLE（nRF52840）の場合（ZMK）
+
+XIAO BLE（XIAO nRF52840 / nRF52840 Sense）は、ワイヤレス対応の **ZMK** ファームウェアで使うのが一般的です。
+このツールは ZMK 公式の編集機能 **ZMK Studio** と同じ通信方式に対応しているので、Studio を有効にしてビルドすれば、配列の読み込みからキーマップの変更・保存までできます。
+
+| | 内容 |
+|---|---|
+| 接続 | 画面上部の **「ZMK ▾」** → 「USB で接続」（おすすめ）または「Bluetooth で接続」 |
+| 配列 | キーボードから自動で読み込み（配列定義 JSON は不要）。物理配列が複数あれば画面右上で切り替え |
+| 保存 | 変更は少し待ってから自動でキーボードに保存（再起動しても残る） |
+| ロック | 接続時、キーマップに置いた `&studio_unlock` のキーを押して解除（しばらく操作しないと再ロック） |
+| ZMK だけの動作 | Bluetooth のプロファイル切り替え（BT 0〜4、BT Clr）、USB/BLE の出力切り替え、RGB などは「ZMK」タブ。独自のホールドタップなども「ZMK の動作」から引数を選んで割り当て |
+| 使えないもの | キーテスト、QMK のマクロ・独自キーコード、`TT` / `DF`。レイヤーの追加・名前変更は ZMK Studio 公式アプリで |
+
+**ファームウェアの準備**（GitHub の `zmk-config` リポジトリでビルドする場合）
+
+1. `build.yaml` で、USB につなぐ側（分割なら左 = セントラル側）に Studio を有効にします。
+
+   ```yaml
+   include:
+     - board: xiao_ble//zmk
+       shield: corne_left
+       snippet: studio-rpc-usb-uart
+       cmake-args: -DCONFIG_ZMK_STUDIO=y
+     - board: xiao_ble//zmk
+       shield: corne_right
+   ```
+   ※ board 名は ZMK のバージョンによって違います（新しい ZMK は `xiao_ble//zmk`、古い ZMK は `seeeduino_xiao_ble`）。ZMK Studio は 2024 年 11 月以降の ZMK で使えます。
+
+2. キーマップ（`.keymap`）のどこかに、ロック解除用の `&studio_unlock` を置きます。
+
+   ```c
+   bindings = <
+       ... &studio_unlock ...
+   >;
+   ```
+
+3. 画面で使うための予備のレイヤーがほしい場合は、空のレイヤーを `status = "reserved";` で追加しておきます。
+
+   ```c
+   extra1 { status = "reserved"; };
+   extra2 { status = "reserved"; };
+   ```
+
+4. 自作キーボード（自分で書いた shield）の場合は、キーの位置を書いた **物理配列**（`zmk,physical-layout`）が必要です。Corne など ZMK に入っている多くの機種には最初から入っています。
+
+   ```c
+   #include <physical_layouts.dtsi>
+   / {
+       physical_layout0: physical_layout_0 {
+           compatible = "zmk,physical-layout";
+           display-name = "Default";
+           transform = <&default_transform>;
+           kscan = <&kscan0>;
+           keys  //                     w   h    x    y  rot  rx  ry   （1/100 キー単位、回転は 1/100 度）
+               = <&key_physical_attrs 100 100    0    0    0   0   0>
+               , <&key_physical_attrs 100 100  100    0    0   0   0>
+               /* … キーの数だけ … */
+               ;
+       };
+       chosen { zmk,physical-layout = &physical_layout0; };
+   };
+   ```
+
+5. できた `.uf2` を書き込みます。XIAO BLE は **RESET ボタンを素早く 2 回押す**と `XIAO-SENSE` などのドライブが現れるので、そこへコピーします。
+
+**注意**：Studio（このツール）でキーマップを変更したあとは、`.keymap` ファイルを書き換えて書き込み直しても、メニューの「キーマップを初期状態に戻す」を実行してキーボードを再起動するまで反映されません（ZMK の仕様）。
+
+**つながらないとき**
+- USB：一覧にポートが出ないときは、ケーブルがデータ通信対応か、Studio を有効にした側（左）を挿しているか確認してください。Linux では、ユーザーを `dialout` グループ（Arch 系は `uucp`）に追加してログインし直す必要があります。
+- Bluetooth：先に OS の設定でキーボードをペアリングしておいてください。ZMK 公式では、Bluetooth 接続で動作確認されているのは Linux のブラウザとデスクトップアプリのみです。うまくいかないときは USB を使ってください。USB と Bluetooth の両方でつながっているときは、キーボードの出力先（USB / BLE）を接続に使う方と同じにしてください。
+- ブラウザ版は Chrome / Edge（Web Serial・Web Bluetooth が使えるブラウザ）が必要です。
+
+**その他の XIAO**：Seeeduino XIAO（SAMD21）は QMK では使えないため、ZMK（board: `seeeduino_xiao`、USB 接続のみ）で使ってください（Studio の動作は未確認）。
+
 ## 配列定義（キーの並び）について
 
 VIA のキーボードの場合、USB からわかるのは VID/PID とマトリクス上のキーコードだけで、**キーの物理的な並びはキーボードから取得できません**。
@@ -235,7 +365,7 @@ VIA のキーボードの場合、USB からわかるのは VID/PID とマトリ
 ## ファイル構成
 
 ```
-electron/main.js    デスクトップ版の本体（ウィンドウ作成、HID の許可、機器選択ダイアログ）
+electron/main.js    デスクトップ版の本体（ウィンドウ作成、HID / シリアルの許可、機器選択ダイアログ）
 electron/preload.js デスクトップ版であることと、言語設定を本体に伝える
 build/icon.png      アプリアイコン（build/icon.svg から作成）
 package.json        Electron / electron-builder の設定
@@ -246,6 +376,7 @@ js/i18n.js          画面の文言（日本語 / English）
 js/keycodes.js      QMK キーコード表、QMK表記 ⇔ 16bit値 の変換（Mod-Tap 等のビット構造）
 js/kle.js           KLE 形式の配列データ解析（回転・レイアウトオプション対応）
 js/via.js           WebHID + VIA / Vial プロトコル通信、デモ用の仮想キーボード
+js/zmk.js           ZMK Studio 通信（Web Serial / Web Bluetooth、protobuf）、ZMK ⇔ QMK の割り当て変換
 js/vendor/          同梱ライブラリ（Vial の配列定義を展開する xz-decompress）
 js/app.js           画面の描画と操作
 definitions/        配列定義 JSON の置き場（任意）
@@ -269,3 +400,4 @@ assets/wallpapers/  背景画像（かわいい・歯車・メカ。1920×1080 �
 - タップダンス・コンボ・マクロ編集（VIA のマクロバッファ／Vial の拡張コマンド）
 - Vial の QMK 設定（`TAPPING_TERM` など）を画面から変更
 - 自動アップデート（electron-updater + GitHub Releases）
+- ZMK のレイヤー追加・削除・名前変更（ZMK Studio の add_layer / set_layer_props）
