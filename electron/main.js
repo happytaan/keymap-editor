@@ -74,7 +74,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     lang = app.getLocale().startsWith('ja') ? 'ja' : 'en';
     ipcMain.on('set-language', (_e, l) => { if (TEXT[l]) lang = l; });
-    // スペルチェックは不要なので切る。setSpellCheckerEnabled(false) だけでは、起動のたびに辞書を外部
+    // スペルチェックは不要なので切る。setSpellCheckerEnabled(false) だけでは、手元に辞書がないと、起動時に外部
     // （redirector.gvt1.com）へ取りに行ってしまう。セッションを作った直後に言語の一覧を空にすると、取りに行かなくなる
     session.defaultSession.setSpellCheckerEnabled(false);
     session.defaultSession.setSpellCheckerLanguages([]);
