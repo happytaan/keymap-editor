@@ -74,6 +74,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     lang = app.getLocale().startsWith('ja') ? 'ja' : 'en';
     ipcMain.on('set-language', (_e, l) => { if (TEXT[l]) lang = l; });
+    session.defaultSession.setSpellCheckerEnabled(false); // 不要なので切る（有効だと、辞書を外部から取りに行ってしまう）
     setupProtocol();
     setupHidPermissions(session.defaultSession);
     createWindow();
@@ -81,7 +82,11 @@ if (!app.requestSingleInstanceLock()) {
   });
 }
 
-app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+// 変更の保存を待つために、画面側が一度だけ「閉じる」を止めることがある。macOS で終了（Cmd+Q）の途中だったときは、
+// 画面が閉じたところで続きの終了処理をする
+let quitting = false;
+app.on('before-quit', () => { quitting = true; });
+app.on('window-all-closed', () => { if (process.platform !== 'darwin' || quitting) app.quit(); });
 
 function setupProtocol() {
   protocol.handle(SCHEME, req => {
@@ -107,23 +112,20 @@ function setupHidPermissions(ses) {
   ses.on('select-serial-port', async (event, portList, _wc, callback) => {
     event.preventDefault();
     const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
-    // ZMK の既定の USB ID（1D50:615E）を先頭に
-    const isZmk = p => /^(0x)?1d50$/i.test(String(p.vendorId || '')) || Number(p.vendorId) === 0x1d50;
-    const list = (portList || []).slice().sort((a, b) => isZmk(b) - isZmk(a));
-    if (list.length === 0) {
-      callback('');
-      dialog.showMessageBox(win, {
-        type: 'info', title: tx('noneTitle'), message: tx('serialNoneMsg'),
-        detail: tx('serialNoneDetail') + (process.platform === 'linux' ? tx('serialLinux') : ''),
-      });
-      return;
-    }
-    // ZMK のポートが1つだけならそれを使う。それ以外（他の機器のポートもある）は選んでもらう
-    if (isZmk(list[0]) && !(list[1] && isZmk(list[1]))) { callback(list[0].portId); return; }
-    const labels = list.map(p => `${p.displayName || p.portName}${p.vendorId ? `  (${p.vendorId}:${p.productId})` : ''}`);
-    const { response } = await dialog.showMessageBox(win, {
+    // ZMK の標準の USB ID（1D50:615E。ID は 10 進数の文字列で届く）を先頭に
+    const isZmk = p => Number(p.vendorId) === 0x1d50 && Number(p.productId) === 0x615e;
+    const all = (portList || []).slice().sort((a, b) => isZmk(b) - isZmk(a));
+    const usb = all.filter(p => p.vendorId); // パソコン内蔵のポートなどを除く
+    if (usb.length === 1 && isZmk(usb[0])) { callback(usb[0].portId); return; }
+    const list = usb.length ? usb : all;
+    const labels = list.map(p => `${p.displayName || p.portName}${p.vendorId ? `  (${hex(p.vendorId)}:${hex(p.productId)})` : ''}`);
+    const { response } = await dialog.showMessageBox(win, usb.length ? {
       type: 'question', title: tx('pickTitle'), message: tx('serialPickMsg'),
       buttons: [...labels, tx('cancel')], cancelId: labels.length,
+    } : {
+      type: 'info', title: tx('noneTitle'), message: tx('serialNoneMsg'),
+      detail: tx('serialNoneDetail') + (process.platform === 'linux' ? tx('serialLinux') : ''),
+      buttons: [...labels, labels.length ? tx('cancel') : 'OK'], cancelId: labels.length, defaultId: labels.length,
     });
     callback(response < list.length ? list[response].portId : '');
   });
@@ -132,7 +134,7 @@ function setupHidPermissions(ses) {
   if (ses.setBluetoothPairingHandler) {
     ses.setBluetoothPairingHandler(async (details, callback) => {
       const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
-      const name = (details.deviceId || 'Keyboard');
+      const name = details.deviceId || 'Keyboard'; // deviceId という名前だが、入っているのは表示用の機器名
       if (details.pairingKind === 'confirm' || details.pairingKind === 'confirmPin') {
         const { response } = await dialog.showMessageBox(win, {
           type: 'question', title: tx('pairTitle'),
@@ -210,32 +212,45 @@ function createWindow() {
 
 /*
  * ZMK: 「Bluetooth で接続」（navigator.bluetooth.requestDevice）の機器選択。
- * Electron では見つかった機器が増えるたびにイベントが何度も届くので、少し待ってから1回だけ答える。
+ * 機器が見つかるたびに、その時点の一覧と新しい callback でイベントが何度も届く。どれか1つの callback に1回だけ答える。
+ * 最初の機器が見つかったら少しだけ待って（ほかにもあるかもしれないので）答え、見つからなければしばらくしてあきらめる。
  */
+const BLE_SETTLE = 1200;
+const BLE_GIVE_UP = 12000;
+
 function setupBluetoothChooser(win) {
-  let pending = null;
+  let req = null; // 進行中の要求 { list, callback, timer, asking }
+  const drop = () => { if (req) clearTimeout(req.timer); req = null; };
+  const answer = id => { const { callback } = req; drop(); callback(id); };
+
+  const decide = async () => {
+    const { list } = req;
+    if (list.length === 0) {
+      answer('');
+      dialog.showMessageBox(win, { type: 'info', title: tx('noneTitle'), message: tx('bleNoneMsg'), detail: tx('bleNoneDetail') });
+      return;
+    }
+    if (list.length === 1) { answer(list[0].deviceId); return; }
+    const me = req;
+    me.asking = true; // 選んでいる間に届いた機器は、一覧には足さない
+    const labels = list.map(d => d.deviceName || d.deviceId);
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'question', title: tx('pickTitle'), message: tx('blePickMsg'),
+      buttons: [...labels, tx('cancel')], cancelId: labels.length,
+    });
+    if (req === me) answer(response < list.length ? list[response].deviceId : '');
+  };
+
   win.webContents.on('select-bluetooth-device', (event, deviceList, callback) => {
     event.preventDefault();
-    if (pending && pending.callback !== callback) { pending.callback(''); clearTimeout(pending.timer); pending = null; }
-    if (!pending) {
-      pending = { callback, list: [] };
-      pending.timer = setTimeout(async () => {
-        const { callback: cb, list } = pending;
-        pending = null;
-        if (list.length === 0) {
-          cb('');
-          dialog.showMessageBox(win, { type: 'info', title: tx('noneTitle'), message: tx('bleNoneMsg'), detail: tx('bleNoneDetail') });
-          return;
-        }
-        if (list.length === 1) { cb(list[0].deviceId); return; }
-        const labels = list.map(d => d.deviceName || d.deviceId);
-        const { response } = await dialog.showMessageBox(win, {
-          type: 'question', title: tx('pickTitle'), message: tx('blePickMsg'),
-          buttons: [...labels, tx('cancel')], cancelId: labels.length,
-        });
-        cb(response < list.length ? list[response].deviceId : '');
-      }, 4000);
-    }
-    pending.list = deviceList || [];
+    if (!req) req = { list: [], callback, asking: false, timer: setTimeout(decide, BLE_GIVE_UP) };
+    req.callback = callback;
+    if (req.asking) return;
+    const first = req.list.length === 0 && deviceList.length > 0;
+    req.list = deviceList;
+    if (first) { clearTimeout(req.timer); req.timer = setTimeout(decide, BLE_SETTLE); }
   });
+  // 画面を読み込み直した・閉じたときは、要求そのものがなくなる
+  win.webContents.on('did-start-navigation', d => { if (d.isMainFrame && !d.isSameDocument) drop(); });
+  win.on('closed', drop);
 }

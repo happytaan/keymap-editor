@@ -139,6 +139,19 @@
     <menu><button type="button" id="unlockCancel" data-i18n="cancel">キャンセル</button></menu>
   </dialog>
 
+  <!-- ZMK につながらなかったときの確認事項 -->
+  <dialog id="zmkHelp" class="zmk-help">
+    <form method="dialog">
+      <h2 data-i18n="zmk.help.title"></h2>
+      <p id="zmkHelpMsg"></p>
+      <ul id="zmkHelpList"></ul>
+      <menu>
+        <button type="submit" data-i18n="set.close">閉じる</button>
+        <button type="button" class="primary" id="zmkHelpRetry" data-i18n="zmk.help.retry"></button>
+      </menu>
+    </form>
+  </dialog>
+
   <!-- 設定 -->
   <dialog id="setDialog" class="settings">
     <form method="dialog">

@@ -185,7 +185,7 @@ function toast(msg, isError = false) {
   el.classList.toggle('error', isError);
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), isError ? 5000 : 1800);
+  toastTimer = setTimeout(() => el.classList.remove('show'), Math.max(isError ? 5000 : 1800, msg.length * (I18N.lang === 'ja' ? 90 : 45))); // 長い説明は長めに
 }
 function progress(p, text) {
   const el = $('#progress');
@@ -262,51 +262,119 @@ async function connect(dev) {
 }
 
 /* ---- ZMK（XIAO BLE など）: ZMK Studio で接続 ---- */
+let zmkAuto = Promise.resolve(); // 自動認識でポートを開いている間の順番待ち（同時に2つ開かないように）
+
 async function requestZmk(kind) {
   if (kind === 'usb' && !ZMK.hasSerial()) { toast(t('zmk.noSerial'), true); return; }
   if (kind === 'ble' && !ZMK.hasBluetooth()) { toast(t('zmk.noBluetooth'), true); return; }
   let dev;
+  const t0 = performance.now();
   try {
+    // デスクトップ版の Bluetooth は、見つかるまで画面に何も出ないので、探していることを示す
+    if (kind === 'ble' && IS_DESKTOP) progress(0, t('zmk.searching'));
     dev = kind === 'ble' ? await ZMK.requestBluetooth() : await ZMK.requestSerial();
   } catch (e) {
-    if (e && e.name === 'NotFoundError') return; // 選択画面でキャンセル
+    if (e && e.name === 'NotFoundError') {
+      // 選択画面でキャンセルしたときは、何も表示しない。Bluetooth がない・オフのときも同じ種類のエラーになるので見分ける
+      // （デスクトップ版でオフのときは、選択画面が出ないまま、すぐに「キャンセル」が返る）
+      const cancelled = /cancel/i.test(e.message) && !(IS_DESKTOP && performance.now() - t0 < 500);
+      if (kind === 'ble' && !cancelled) showZmkHelp('ble', Object.assign(e, { bleOff: true }));
+      return;
+    }
     toast(t('err.connect', { msg: e.message }), true);
     return;
-  }
+  } finally { progress(null); }
+  await zmkAuto;
+  if (state.zmk && dev.t.port && state.zmk.t.port === dev.t.port) return; // 待っている間に自動でつながった
   await connect(dev);
 }
 
 async function connectZmk(dev) {
-  await disconnect(true);
+  if (await openZmk(dev)) await startZmk(dev);
+}
+
+/** 挿してある ZMK のポートを順に試す（ログ用など、Studio 以外のポートが混ざっていることがある） */
+function autoConnectZmk(ports) {
+  zmkAuto = zmkAuto.then(async () => {
+    for (const port of ports) {
+      if (state.dev && !state.dev.isMock) return;
+      const dev = ZMK.fromPort(port);
+      if (await openZmk(dev, true)) { startZmk(dev); return; }
+    }
+  }).catch(e => console.warn(e));
+  return zmkAuto;
+}
+
+/** 通信を開き、ZMK Studio の応答があるか確かめる。auto（自動認識）のときは、だめでも何も表示しない */
+async function openZmk(dev, auto = false) {
+  if (!auto) await disconnect(true);
   try {
-    progress(0, t('zmk.connecting'));
+    if (!auto) progress(0, t('zmk.connecting'));
     await dev.open();
-    state.dev = dev;
-    state.zmk = dev;
-    state.proto = 0;
-    state.vial = null;
-    dev.onDisconnect = () => {
-      if (state.dev !== dev) return;
-      disconnect(true);
-      toast(t('unplugged', { name: dev.name }));
-    };
-    dev.onSaveError = e => toast(t('zmk.saveError', { msg: e.message }), true);
-    dev.onNotify = (type, v) => { if (type === 'lock' && v && unlockSession && unlockSession.zmk) closeUnlock(true); };
+    if (auto && state.dev && !state.dev.isMock) throw new Error('busy'); // 試している間に、別のキーボードにつながった
+  } catch (e) {
+    try { await dev.close(); } catch (_) {} // 開いたポートを閉じておく
+    if (auto) { console.info('ZMK Studio:', e.message); return false; }
     progress(null);
-    if (!(await dev.isUnlocked()) && !(await zmkUnlock())) { await disconnect(true); return; }
+    console.warn(e);
+    showZmkHelp(dev.t.kind, e);
+    return false;
+  }
+  if (!auto) progress(null);
+  await disconnect(true); // デモを表示していたら閉じる
+  return true;
+}
+
+async function startZmk(dev) {
+  const here = () => state.dev === dev; // 待っている間に切断・別のキーボードへの接続がなかったか
+  Object.assign(state, { dev, zmk: dev, proto: 0, vial: null });
+  dev.onDisconnect = () => {
+    if (!here()) return;
+    progress(null);
+    disconnect(true);
+    toast(t('unplugged', { name: dev.name }));
+  };
+  dev.onSaveError = async e => {
+    if (e.locked && here()) { // 保存の前にロックされた → 解除してもらってから保存し直す
+      try { await zmkRetry(() => dev.flushSave()); return; } catch (e2) { e = e2; }
+    }
+    toast(t('zmk.saveError', { msg: e.message }), true);
+  };
+  dev.onNotify = (type, v) => { if (type === 'lock' && v && unlockSession && unlockSession.zmk) closeUnlock(true); };
+  try {
+    if (!(await dev.isUnlocked()) && !(await zmkUnlock())) { if (here()) await disconnect(true); return; }
+    if (!here()) return;
     progress(0, t('zmk.loading'));
-    const def = await dev.load(p => progress(p, t('zmk.loading')));
+    const def = await zmkRetry(() => dev.load(p => progress(p, t('zmk.loading'))));
     progress(null);
+    if (!here()) return;
     state.defSource = 'zmk';
     if (dev.t.kind === 'usb') { try { localStorage.setItem('kmzmkport', devKey(dev.vendorId, dev.productId)); } catch (_) {} }
     await loadDefinition(def);
   } catch (e) {
+    if (!here()) return;
     console.error(e);
     progress(null);
     toast(t('err.comm', { msg: e.message }), true);
-    if (state.dev !== dev) { try { await dev.close(); } catch (_) {} } // 開いたポートを閉じておく
     await disconnect(true);
   }
+}
+
+/** ZMK につながらなかったときに、確認することを並べて見せる */
+function showZmkHelp(kind, e) {
+  $('#zmkHelpMsg').textContent = e.busy || e.noStudio ? e.message
+    : e.bleOff ? t('zmk.bleOff')
+    : e.noResponse ? t(kind === 'ble' ? 'zmk.help.silentBle' : 'zmk.help.silentUsb') : t('err.connect', { msg: e.message });
+  const ul = $('#zmkHelpList');
+  ul.innerHTML = '';
+  for (const line of t(e.busy ? 'zmk.help.busy' : e.bleOff ? 'zmk.help.bleOff' : kind === 'ble' ? 'zmk.help.ble' : 'zmk.help.usb').split('\n')) {
+    const li = document.createElement('li');
+    li.textContent = line;
+    ul.appendChild(li);
+  }
+  const dlg = $('#zmkHelp');
+  $('#zmkHelpRetry').onclick = () => { dlg.close(); requestZmk(kind); };
+  if (!dlg.open) dlg.showModal();
 }
 
 /** ZMK のロック解除: キーマップに割り当てた &studio_unlock のキーが押されるのを待つ */
@@ -336,7 +404,12 @@ function zmkUnlock() {
 async function disconnect(silent) {
   stopTester();
   closePicker();
-  if (state.dev) { try { await state.dev.close(); } catch (_) {} }
+  const dev = state.dev;
+  if (dev && dev.isZmk && dev.hasUnsaved()) { // ZMK: 保存待ちの変更があれば、切る前に保存する
+    try { await dev.flushSave(); } catch (e) { toast(t('zmk.saveError', { msg: e.message }), true); }
+  }
+  if (dev) { try { await dev.close(); } catch (_) {} }
+  if (state.dev !== dev) return; // 閉じている間に、別のキーボードにつながった
   closeUnlock(false);
   Object.assign(state, { dev: null, def: null, keymap: null, sel: null, layer: 0, keys: [], vial: null, defSource: '', zmk: null });
   state.tested.clear();
@@ -514,7 +587,7 @@ function renderLayoutOptions() {
 }
 async function switchZmkLayout(i) {
   try {
-    const def = await state.zmk.setActiveLayout(i);
+    const def = await zmkRetry(() => state.zmk.setActiveLayout(i));
     state.def = def;
     state.keys = def.keys;
     state.cols = def.matrix.cols;
@@ -649,24 +722,44 @@ function renderInspector() {
 }
 
 /* ================= 書き込み ================= */
-/** キーを割り当てる。advance: 割り当て後に選択を次のキーへ移すか（設定で ON にしたときだけ） */
-async function assign(row, col, code, { advance = false } = {}) {
-  if (!state.dev) return;
-  if (code === QK_BOOT && !(await ensureUnlocked(t('unlock.why.boot')))) return;
-  const i = idx(state.layer, row, col);
+/**
+ * キーを割り当てる（書き込めたら true）。
+ * advance: 割り当て後に選択を次のキーへ移すか（設定で ON にしたときだけ） / checked: 上書きしてよいか確認済み
+ */
+async function assign(row, col, code, { advance = false, checked = false, layer = state.layer } = {}) {
+  const dev = state.dev;
+  if (!dev) return false;
+  if (code === QK_BOOT && !(await ensureUnlocked(t('unlock.why.boot')))) return false;
+  const i = idx(layer, row, col);
+  if (dev.isZmk && !checked && state.keymap[i] !== code && !(await zmkMayOverwrite(layer, col))) return false;
+  if (state.dev !== dev) return false; // 待っている間に切断された
   const old = state.keymap[i];
   state.keymap[i] = code;
   renderKeyboard();
   renderInspector();
   try {
-    await zmkRetry(() => state.dev.setKeycode(state.layer, row, col, code));
+    await zmkRetry(() => dev.setKeycode(layer, row, col, code));
   } catch (e) {
-    state.keymap[i] = old;
+    if (state.dev !== dev) return false;
+    if (state.keymap[i] === code) state.keymap[i] = old;
     renderKeyboard(); renderInspector();
+    if (e.extKey) renderPalette(); // 書き込めないと分かったキーは、押せないようにする
     toast(t('err.write', { msg: e.message }), true);
-    return;
+    return false;
   }
   if (advance) selectNext();
+  return true;
+}
+
+/** ZMK: 上書きするとこの画面からは元に戻せない割り当て（.keymap にしか書けないもの）は、確認してから */
+async function zmkMayOverwrite(layer, col) {
+  const dev = state.zmk;
+  try {
+    if (await zmkRetry(() => dev.canWriteBack(layer, col))) return true;
+  } catch (e) { toast(t('err.write', { msg: e.message }), true); return false; }
+  if (state.zmk !== dev) return false;
+  const d = describe(codeAt(0, col, layer));
+  return confirm(t('zmk.confirmOverwrite', { key: (d.main || d.expr).replace('\n', ' ') }));
 }
 
 /** ZMK: 操作中に再びロックされた（しばらく触らないと自動でロックされる）ときは、解除してからやり直す */
@@ -679,9 +772,17 @@ async function zmkRetry(fn) {
 }
 
 async function swap(r1, c1, r2, c2) {
+  const layer = state.layer, z = state.zmk;
   const a = codeAt(r1, c1), b = codeAt(r2, c2);
-  await assign(r1, c1, b);
-  await assign(r2, c2, a);
+  if (z && a !== b) {
+    // ZMK には、.keymap には書けても Studio からは書き込めない割り当てがある。片方が消えてしまわないよう、先に確かめる
+    try {
+      const ok = await zmkRetry(async () => (await z.canWriteBack(layer, c1)) && (await z.canWriteBack(layer, c2)));
+      if (!ok) { toast(t('zmk.cantSwap'), true); return; }
+    } catch (e) { toast(t('err.write', { msg: e.message }), true); return; }
+  }
+  if (!(await assign(r1, c1, b, { layer, checked: true }))) return;
+  if (!(await assign(r2, c2, a, { layer, checked: true }))) { await assign(r1, c1, a, { layer, checked: true }); return; } // 片方だけ変わったままにしない
   select(r2, c2);
   toast(t('swapped'));
 }
@@ -700,7 +801,7 @@ function applyExpr() {
 }
 
 /** 入力欄・読み込んだファイルの式 → コード（ZMK のときは ZMK(動作, 引数1, 引数2) も使える） */
-function parseExpr(text) {
+function parseExpr(text, current) {
   const str = String(text).trim();
   if (state.zmk && /^ZMK\s*\(/i.test(str)) {
     const m = str.match(/^ZMK\s*\(\s*(-?\w+)\s*,\s*(\w+)\s*,\s*(\w+)\s*\)$/i);
@@ -708,7 +809,9 @@ function parseExpr(text) {
     return zmkCode(Number(m[1]), Number(m[2]), Number(m[3]));
   }
   const code = KC.parse(str);
-  if (state.zmk && !state.zmk.canEncode(code)) throw new Error(t('zmk.unsupported') + ' (' + str + ')');
+  if (code === current) return code; // 今と同じなら書き込まないので、確かめなくてよい
+  const why = state.zmk && state.zmk.whyNot(code);
+  if (why) throw new Error(`${why} (${str})`);
   return code;
 }
 
@@ -723,7 +826,8 @@ function zmkCode(b, p1, p2) {
 /** パレットから割り当て（選択は動かさない。設定で「次のキーへ移す」を ON にした場合のみ移動） */
 function assignFromPalette(code) {
   if (!state.sel) { toast(t('selectFirst')); return; }
-  if (state.zmk && !state.zmk.canEncode(code)) { toast(t('zmk.unsupported'), true); return; }
+  const why = state.zmk && state.zmk.whyNot(code);
+  if (why) { toast(why, true); return; }
   assign(state.sel.row, state.sel.col, code, { advance: !!settings.advance });
 }
 
@@ -742,12 +846,14 @@ function paletteButton(code, opts = {}) {
   b.draggable = true;
   b.addEventListener('dragstart', e => { e.dataTransfer.setData('text/x-kc', String(code)); e.dataTransfer.effectAllowed = 'copy'; });
   b.addEventListener('click', () => assignFromPalette(code));
-  if (state.zmk && !state.zmk.canEncode(code)) {
-    // ZMK にない機能（QMK のマクロなど）は押せないように
+  const why = state.zmk && state.zmk.whyNot(code);
+  if (why) {
+    // ZMK にない機能（QMK のマクロなど）や、書き込めないと分かっているキーは押せないように
     b.disabled = true;
     b.draggable = false;
     b.classList.add('unsupported');
-    b.title = t('zmk.unsupported') + '\n' + d.expr;
+    b.title = why + '\n' + d.expr;
+    b.dataset.why = why;
   }
   return b;
 }
@@ -838,6 +944,13 @@ function renderPalette() {
       break;
     }
   }
+  // 選べないキーがあるときは、その理由を下に書く（マウスを重ねなくても分かるように）
+  for (const why of new Set([...body.querySelectorAll('.pk.unsupported')].map(b => b.dataset.why))) {
+    const p = document.createElement('p');
+    p.className = 'muted pal-why';
+    p.textContent = t('zmk.dimmed', { why });
+    add(p);
+  }
 }
 
 /* ---- ZMK の動作（Bluetooth の切り替えなど、QMK にない機能） ---- */
@@ -923,16 +1036,24 @@ function renderZmkBuilder(body) {
   function firstValue(b, which) {
     const s = b.sets[0];
     if (!s || !s[which].length) return 0;
-    const o = ZMK.paramOptions(z, s[which]).find(x => !x.hid);
-    return o ? o.value : ZMK.qmkToUsage(0x04);
+    const o = ZMK.paramOptions(z, s[which])[0];
+    return o.hid ? ZMK.qmkToUsage(0x04) : o.number ? o.min : o.value;
   }
   function paramName(lists) {
     const names = [...new Set([].concat(...lists).map(d => d.name).filter(Boolean))];
     return names.length === 1 ? names[0] : t('zmk.b.param');
   }
   function paramButton(role, opts, value, onPick) {
+    const range = opts.find(o => o.number);
+    if (range && opts.length === 1) { // 選択肢が多すぎるもの（明るさ 0〜100 など）は数値で入力
+      const el = document.createElement('input');
+      Object.assign(el, { type: 'number', id: role, min: range.min, max: range.max, value });
+      el.title = `${range.min} – ${range.max}`;
+      el.onchange = () => { onPick(Math.min(range.max, Math.max(range.min, Math.round(+el.value) || 0))); renderPalette(); };
+      return el;
+    }
     const hid = opts.some(o => o.hid);
-    const fixed = opts.filter(o => !o.hid);
+    const fixed = opts.filter(o => !o.hid && !o.number);
     const cur = fixed.find(o => o.value === value);
     const q = ZMK.usageToQmk(value);
     const content = cur ? textBtn(cur.label, cur.sub || '') : hid && q != null ? miniCap(q) : textBtn(String(value));
@@ -1441,22 +1562,41 @@ function exportKeymap() {
 async function importKeymap() {
   const text = await pickFile();
   if (!text) return;
+  const dev = state.dev, z = state.zmk;
+  let writing = false;
   try {
     const data = JSON.parse(text);
     if (!Array.isArray(data.layers)) throw new Error(t('err.noLayers'));
     const codes = state.keymap.slice();
+    let skipped = 0;
     data.layers.slice(0, state.layers).forEach((rows, l) => rows.slice(0, state.rows).forEach((row, r) => row.slice(0, state.cols).forEach((e, c) => {
-      codes[idx(l, r, c)] = typeof e === 'number' ? e : parseExpr(e);
+      const i = idx(l, r, c);
+      try { codes[i] = typeof e === 'number' && !z ? e : parseExpr(e, codes[i]); }
+      catch (err) { if (!z) throw err; skipped++; } // ZMK で使えない割り当ては飛ばして、残りを読み込む
     })));
-    if (!confirm(t('confirm.import'))) return;
+    let lost = 0; // 上書きすると、この画面からは元に戻せなくなるキーの数
+    if (z) {
+      for (let i = 0; i < codes.length; i++) {
+        const l = Math.floor(i / state.cols), c = i % state.cols;
+        if (codes[i] !== state.keymap[i] && !(await zmkRetry(() => z.canWriteBack(l, c)))) lost++;
+      }
+    }
+    if (!confirm(t('confirm.import') + (lost ? '\n\n' + t('zmk.importLost', { n: lost }) : ''))) return;
     if (codes.some((c, i) => c === QK_BOOT && state.keymap[i] !== QK_BOOT) && !(await ensureUnlocked(t('unlock.why.import')))) return;
     progress(0, t('progress.writing'));
-    await zmkRetry(() => state.dev.writeKeymap(codes, p => progress(p, t('progress.writing'))));
+    writing = true;
+    const rejected = await zmkRetry(() => dev.writeKeymap(codes, p => progress(p, t('progress.writing'))));
+    writing = false;
     state.keymap = codes;
+    if (z) { skipped += rejected.length; state.keymap = await z.readKeymap(state.layers, state.rows, state.cols); }
     renderKeyboard(); renderInspector();
-    toast(t('imported'));
+    if (z) renderPalette();
+    toast(skipped ? t('zmk.importSkipped', { n: skipped }) : t('imported'), !!skipped);
   } catch (e) {
     toast(t('err.import', { msg: e.message }), true);
+    if (writing && state.dev === dev) { // 途中まで書き込んだ → 実際の状態を読み直して表示する
+      try { state.keymap = await dev.readKeymap(state.layers, state.rows, state.cols); renderKeyboard(); renderInspector(); } catch (_) {}
+    }
   } finally { progress(null); }
 }
 
@@ -1490,9 +1630,13 @@ async function resetKeymap() {
   if (!confirm(t(state.zmk ? 'zmk.confirmReset' : 'confirm.reset'))) return;
   try {
     await zmkRetry(() => state.dev.resetKeymap());
-    if (state.zmk) { toast(t('zmk.resetDone')); return; }
+    if (state.zmk) { // レイヤーの数や名前も初期状態に戻る
+      state.layers = state.zmk.getLayerCount();
+      state.layer = Math.min(state.layer, state.layers - 1);
+    }
     state.keymap = await state.dev.readKeymap(state.layers, state.rows, state.cols);
-    renderKeyboard(); renderInspector();
+    setStatus();
+    renderAll();
     toast(t('resetDone'));
   } catch (e) { toast(t('err.generic', { msg: e.message }), true); }
 }
@@ -1585,15 +1729,28 @@ function bindUI() {
   } else {
     $('#btnConnect').disabled = true;
   }
-  // ZMK（USB）: 一度つないだキーボードは、挿すだけで接続
+  // ZMK（USB）: 挿すだけで接続（ブラウザ版は、一度許可したキーボードだけ）
   if (ZMK.hasSerial()) {
-    navigator.serial.addEventListener('connect', e => {
-      if (isRememberedZmkPort(e.target) && (!state.dev || state.dev.isMock)) connect(ZMK.fromPort(e.target));
-    });
+    navigator.serial.addEventListener('connect', e => { if (isKnownZmkPort(e.target)) autoConnectZmk([e.target]); });
   }
+
+  // ZMK: 変更は少し待ってからまとめて保存する。その前に閉じようとしたら、保存してから閉じる
+  let closing = false;
+  window.addEventListener('beforeunload', e => {
+    const z = state.zmk;
+    if (closing || !z || !z.hasUnsaved()) return;
+    e.preventDefault();
+    e.returnValue = '';
+    const saved = z.flushSave().catch(() => {});
+    if (!IS_DESKTOP) return; // ブラウザ版は「このサイトを離れますか？」の確認が出る
+    closing = true; // デスクトップ版は確認が出ないので、保存できしだい閉じる（2回目は止めない）
+    Promise.race([saved, sleep(5000)]).then(() => window.close());
+  });
 }
 
-function isRememberedZmkPort(port) {
+/** ZMK の標準の USB ID のポートか、前に接続したことのあるポートか */
+function isKnownZmkPort(port) {
+  if (ZMK.isZmkPort(port)) return true;
   let key = null;
   try { key = localStorage.getItem('kmzmkport'); } catch (_) {}
   const info = port.getInfo ? port.getInfo() : {};
@@ -1606,8 +1763,7 @@ async function autoConnect() {
     if (devices.length) { await connect(new ViaDevice(devices[0])); return; }
   }
   if (ZMK.hasSerial()) {
-    const port = (await navigator.serial.getPorts()).find(isRememberedZmkPort);
-    if (port) await connect(ZMK.fromPort(port));
+    await autoConnectZmk((await navigator.serial.getPorts()).filter(isKnownZmkPort));
   }
 }
 
