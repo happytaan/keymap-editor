@@ -22,6 +22,17 @@ const TEXT = {
     pickTitle: 'キーボードの選択',
     pickMsg: '接続するキーボードを選んでください',
     cancel: 'キャンセル',
+    serialNoneMsg: 'ZMK のキーボード（シリアルポート）が見つかりません',
+    serialNoneDetail: 'ZMK Studio を有効にした（snippet: studio-rpc-usb-uart、CONFIG_ZMK_STUDIO=y）ファームウェアが書き込まれているか、USB ケーブルがデータ通信対応かを確認してください。分割キーボードは左側（セントラル側）を USB で接続します。',
+    serialLinux: '\n\nLinux の場合は、ユーザーを dialout（Arch 系は uucp）グループに追加して、ログインし直してください。',
+    serialPickMsg: '接続する ZMK キーボードのポートを選んでください',
+    bleNoneMsg: 'ZMK のキーボードが Bluetooth で見つかりません',
+    bleNoneDetail: 'ZMK Studio を有効にしたファームウェアで、キーボードが PC とペアリング済み・接続中かを確認してください。うまくいかないときは USB で接続してください。',
+    blePickMsg: '接続するキーボードを選んでください',
+    pairTitle: 'Bluetooth のペアリング',
+    pairConfirm: '{name} とペアリングしますか？',
+    pairPin: '{name} に表示されている番号が {pin} と同じならペアリングしてください。',
+    pair: 'ペアリング',
   },
   en: {
     noneTitle: 'No keyboard found',
@@ -31,10 +42,21 @@ const TEXT = {
     pickTitle: 'Choose a keyboard',
     pickMsg: 'Choose the keyboard to connect',
     cancel: 'Cancel',
+    serialNoneMsg: 'No ZMK keyboard (serial port) was found',
+    serialNoneDetail: 'Check that the keyboard runs firmware with ZMK Studio enabled (snippet: studio-rpc-usb-uart, CONFIG_ZMK_STUDIO=y) and that the USB cable supports data. For split keyboards, connect the left (central) half.',
+    serialLinux: '\n\nOn Linux, add your user to the dialout group (uucp on Arch) and log in again.',
+    serialPickMsg: 'Choose the port of the ZMK keyboard',
+    bleNoneMsg: 'No ZMK keyboard was found over Bluetooth',
+    bleNoneDetail: 'Check that the firmware has ZMK Studio enabled and that the keyboard is paired with and connected to this computer. If it still fails, use USB.',
+    blePickMsg: 'Choose the keyboard to connect',
+    pairTitle: 'Bluetooth pairing',
+    pairConfirm: 'Pair with {name}?',
+    pairPin: 'Pair if {name} shows the number {pin}.',
+    pair: 'Pair',
   },
 };
 let lang = 'ja';
-const tx = key => (TEXT[lang] || TEXT.ja)[key];
+const tx = (key, vars = {}) => (TEXT[lang] || TEXT.ja)[key].replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? '');
 
 // 画面ファイルを app://local/... で配信（file:// だと definitions/ の fetch ができないため）
 protocol.registerSchemesAsPrivileged([
@@ -52,6 +74,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     lang = app.getLocale().startsWith('ja') ? 'ja' : 'en';
     ipcMain.on('set-language', (_e, l) => { if (TEXT[l]) lang = l; });
+    session.defaultSession.setSpellCheckerEnabled(false); // 不要なので切る（有効だと、辞書を外部から取りに行ってしまう）
     setupProtocol();
     setupHidPermissions(session.defaultSession);
     createWindow();
@@ -59,7 +82,11 @@ if (!app.requestSingleInstanceLock()) {
   });
 }
 
-app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+// 変更の保存を待つために、画面側が一度だけ「閉じる」を止めることがある。macOS で終了（Cmd+Q）の途中だったときは、
+// 画面が閉じたところで続きの終了処理をする
+let quitting = false;
+app.on('before-quit', () => { quitting = true; });
+app.on('window-all-closed', () => { if (process.platform !== 'darwin' || quitting) app.quit(); });
 
 function setupProtocol() {
   protocol.handle(SCHEME, req => {
@@ -78,7 +105,48 @@ function setupHidPermissions(ses) {
   ses.setPermissionRequestHandler((wc, _permission, callback) => callback(ours(wc.getURL())));
 
   // 接続済みの HID 機器へのアクセスを常に許可 → getDevices() と connect イベントで自動認識できる
-  ses.setDevicePermissionHandler(details => details.deviceType === 'hid' && ours(details.origin));
+  // （ZMK 用のシリアルポートも同じ。一度選んだキーボードは次回から挿すだけでつながる）
+  ses.setDevicePermissionHandler(details => ['hid', 'serial'].includes(details.deviceType) && ours(details.origin));
+
+  // ZMK: 「USB で接続」（navigator.serial.requestPort）のポート選択
+  ses.on('select-serial-port', async (event, portList, _wc, callback) => {
+    event.preventDefault();
+    const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+    // ZMK の標準の USB ID（1D50:615E。ID は 10 進数の文字列で届く）を先頭に
+    const isZmk = p => Number(p.vendorId) === 0x1d50 && Number(p.productId) === 0x615e;
+    const all = (portList || []).slice().sort((a, b) => isZmk(b) - isZmk(a));
+    const usb = all.filter(p => p.vendorId); // パソコン内蔵のポートなどを除く
+    if (usb.length === 1 && isZmk(usb[0])) { callback(usb[0].portId); return; }
+    const list = usb.length ? usb : all;
+    const labels = list.map(p => `${p.displayName || p.portName}${p.vendorId ? `  (${hex(p.vendorId)}:${hex(p.productId)})` : ''}`);
+    const { response } = await dialog.showMessageBox(win, usb.length ? {
+      type: 'question', title: tx('pickTitle'), message: tx('serialPickMsg'),
+      buttons: [...labels, tx('cancel')], cancelId: labels.length,
+    } : {
+      type: 'info', title: tx('noneTitle'), message: tx('serialNoneMsg'),
+      detail: tx('serialNoneDetail') + (process.platform === 'linux' ? tx('serialLinux') : ''),
+      buttons: [...labels, labels.length ? tx('cancel') : 'OK'], cancelId: labels.length, defaultId: labels.length,
+    });
+    callback(response < list.length ? list[response].portId : '');
+  });
+
+  // ZMK: Bluetooth のペアリング確認（Windows / Linux）
+  if (ses.setBluetoothPairingHandler) {
+    ses.setBluetoothPairingHandler(async (details, callback) => {
+      const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+      const name = details.deviceId || 'Keyboard'; // deviceId という名前だが、入っているのは表示用の機器名
+      if (details.pairingKind === 'confirm' || details.pairingKind === 'confirmPin') {
+        const { response } = await dialog.showMessageBox(win, {
+          type: 'question', title: tx('pairTitle'),
+          message: details.pairingKind === 'confirm' ? tx('pairConfirm', { name }) : tx('pairPin', { name, pin: details.pin }),
+          buttons: [tx('pair'), tx('cancel')], cancelId: 1,
+        });
+        callback({ confirmed: response === 0 });
+      } else {
+        callback({ confirmed: false }); // PIN 入力が必要な機器は OS の設定でペアリングしてもらう
+      }
+    });
+  }
 
   // 「キーボードを接続」ボタン（navigator.hid.requestDevice）の機器選択
   ses.on('select-hid-device', async (event, details, callback) => {
@@ -125,6 +193,8 @@ function createWindow() {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      // Linux の Chromium では Web Bluetooth（ZMK の Bluetooth 接続）が既定でオフのため有効にする
+      ...(process.platform === 'linux' ? { enableBlinkFeatures: 'WebBluetooth' } : {}),
     },
   });
   // 外部リンクは既定のブラウザで開く
@@ -135,6 +205,52 @@ function createWindow() {
   win.webContents.on('will-navigate', (e, url) => {
     if (!url.startsWith(ORIGIN)) { e.preventDefault(); if (/^https?:/.test(url)) shell.openExternal(url); }
   });
+  setupBluetoothChooser(win);
   win.loadURL(`${ORIGIN}/index.html`);
   return win;
+}
+
+/*
+ * ZMK: 「Bluetooth で接続」（navigator.bluetooth.requestDevice）の機器選択。
+ * 機器が見つかるたびに、その時点の一覧と新しい callback でイベントが何度も届く。どれか1つの callback に1回だけ答える。
+ * 最初の機器が見つかったら少しだけ待って（ほかにもあるかもしれないので）答え、見つからなければしばらくしてあきらめる。
+ */
+const BLE_SETTLE = 1200;
+const BLE_GIVE_UP = 12000;
+
+function setupBluetoothChooser(win) {
+  let req = null; // 進行中の要求 { list, callback, timer, asking }
+  const drop = () => { if (req) clearTimeout(req.timer); req = null; };
+  const answer = id => { const { callback } = req; drop(); callback(id); };
+
+  const decide = async () => {
+    const { list } = req;
+    if (list.length === 0) {
+      answer('');
+      dialog.showMessageBox(win, { type: 'info', title: tx('noneTitle'), message: tx('bleNoneMsg'), detail: tx('bleNoneDetail') });
+      return;
+    }
+    if (list.length === 1) { answer(list[0].deviceId); return; }
+    const me = req;
+    me.asking = true; // 選んでいる間に届いた機器は、一覧には足さない
+    const labels = list.map(d => d.deviceName || d.deviceId);
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'question', title: tx('pickTitle'), message: tx('blePickMsg'),
+      buttons: [...labels, tx('cancel')], cancelId: labels.length,
+    });
+    if (req === me) answer(response < list.length ? list[response].deviceId : '');
+  };
+
+  win.webContents.on('select-bluetooth-device', (event, deviceList, callback) => {
+    event.preventDefault();
+    if (!req) req = { list: [], callback, asking: false, timer: setTimeout(decide, BLE_GIVE_UP) };
+    req.callback = callback;
+    if (req.asking) return;
+    const first = req.list.length === 0 && deviceList.length > 0;
+    req.list = deviceList;
+    if (first) { clearTimeout(req.timer); req.timer = setTimeout(decide, BLE_SETTLE); }
+  });
+  // 画面を読み込み直した・閉じたときは、要求そのものがなくなる
+  win.webContents.on('did-start-navigation', d => { if (d.isMainFrame && !d.isSameDocument) drop(); });
+  win.on('closed', drop);
 }
